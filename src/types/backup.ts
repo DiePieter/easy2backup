@@ -109,6 +109,7 @@ export interface AppSettings {
   appLockEnabled: boolean;
   appLockScope: "app" | "settings";
   autoCheckUpdates: boolean;
+  skippedUpdateVersion?: string | null;
   updateManifestUrl: string;
   defaultExclusions: string[];
 }

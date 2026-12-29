@@ -189,6 +189,8 @@ pub struct AppSettings {
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
     #[serde(default)]
+    pub skipped_update_version: Option<String>,
+    #[serde(default)]
     pub update_manifest_url: String,
     #[serde(default = "default_exclusions")]
     pub default_exclusions: Vec<String>,
@@ -238,6 +240,7 @@ impl Default for AppSettings {
             app_lock_enabled: false,
             app_lock_scope: default_app_lock_scope(),
             auto_check_updates: true,
+            skipped_update_version: None,
             update_manifest_url: String::new(),
             default_exclusions: default_exclusions(),
         }

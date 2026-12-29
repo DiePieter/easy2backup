@@ -7,6 +7,7 @@ import {
   Settings,
   Shield,
   Lock,
+  Download,
 } from "lucide-react";
 import type { Update } from "@tauri-apps/plugin-updater";
 import type {
@@ -41,6 +42,7 @@ const EMPTY_STATE: AppStateData = {
     appLockEnabled: false,
     appLockScope: "app",
     autoCheckUpdates: true,
+    skippedUpdateVersion: null,
     updateManifestUrl: "",
     defaultExclusions: [],
   },
@@ -55,6 +57,8 @@ export default function App() {
   const [noDestModalOpen, setNoDestModalOpen] = useState(false);
   const [unlocked, setUnlocked] = useState(false);
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const [installingUpdate, setInstallingUpdate] = useState(false);
 
   const refreshState = useCallback(async () => {
@@ -95,16 +99,20 @@ export default function App() {
     };
   }, [refreshState]);
 
-  // Silent startup update check via Tauri signed updater
+  // Auto check for updates on startup and prompt user with Update / Skip popup
   useEffect(() => {
     if (!state.settings.autoCheckUpdates) return;
     const timer = setTimeout(() => {
       api.checkForUpdates().then((u) => {
-        if (u) setAvailableUpdate(u);
+        if (u && u.version !== state.settings.skippedUpdateVersion) {
+          setAvailableUpdate(u);
+          setUpdateError(null);
+          setUpdateModalOpen(true);
+        }
       });
     }, 4000);
     return () => clearTimeout(timer);
-  }, [state.settings.autoCheckUpdates]);
+  }, [state.settings.autoCheckUpdates, state.settings.skippedUpdateVersion]);
 
   // Apply light/dark/system theme
   useEffect(() => {
@@ -189,7 +197,7 @@ export default function App() {
           </div>
           <div>
             <p className="text-sm font-bold leading-tight tracking-tight">Easy2Backup</p>
-            <p className="text-[10px] text-slate-400">v0.1.0 · Rust Engine</p>
+            <p className="text-[10px] text-slate-400">v0.1.1 · Rust Engine</p>
           </div>
         </div>
 
@@ -211,25 +219,6 @@ export default function App() {
         </nav>
 
         <div className="border-t border-slate-100 dark:border-slate-800 p-4 text-[11px] text-slate-400 space-y-2">
-          {availableUpdate && (
-            <button
-              disabled={installingUpdate}
-              onClick={async () => {
-                setInstallingUpdate(true);
-                try {
-                  await availableUpdate.downloadAndInstall();
-                  await api.relaunchApp();
-                } catch {
-                  setInstallingUpdate(false);
-                }
-              }}
-              className="w-full rounded-md bg-blue-50 dark:bg-blue-950/60 px-2.5 py-1.5 text-left text-[11px] font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 cursor-pointer disabled:opacity-50"
-            >
-              {installingUpdate
-                ? "Installing update..."
-                : `Install update v${availableUpdate.version}`}
-            </button>
-          )}
           <div>
             <p className="flex items-center gap-1.5">
               <span className="h-2 w-2 rounded-full bg-emerald-500 inline-block" />
@@ -344,6 +333,77 @@ export default function App() {
                 className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 cursor-pointer"
               >
                 Go to Destinations
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {updateModalOpen && availableUpdate && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="rounded-lg bg-blue-50 dark:bg-blue-950/50 p-2 text-blue-600 dark:text-blue-400 shrink-0">
+                <Download className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                  Update Available (v{availableUpdate.version})
+                </h2>
+                <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                  A new version of Easy2Backup is available. Would you like to download and install it now, or skip this version?
+                </p>
+              </div>
+            </div>
+
+            {availableUpdate.body && (
+              <div className="max-h-36 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3 text-xs text-slate-600 dark:text-slate-300 whitespace-pre-wrap">
+                {availableUpdate.body}
+              </div>
+            )}
+
+            {updateError && (
+              <p className="rounded-lg bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs text-red-700 dark:text-red-300">
+                {updateError}
+              </p>
+            )}
+
+            <div className="flex justify-end gap-2.5 pt-2">
+              <button
+                disabled={installingUpdate}
+                onClick={async () => {
+                  const skippedVersion = availableUpdate.version;
+                  setUpdateModalOpen(false);
+                  setUpdateError(null);
+                  try {
+                    await handleSaveSettings({
+                      ...state.settings,
+                      skippedUpdateVersion: skippedVersion,
+                    });
+                  } catch {
+                    // Closing still respects skip for this session
+                  }
+                }}
+                className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+              >
+                Skip
+              </button>
+              <button
+                disabled={installingUpdate}
+                onClick={async () => {
+                  setInstallingUpdate(true);
+                  setUpdateError(null);
+                  try {
+                    await availableUpdate.downloadAndInstall();
+                    await api.relaunchApp();
+                  } catch (e) {
+                    setUpdateError(`Failed to install update: ${String(e)}`);
+                    setInstallingUpdate(false);
+                  }
+                }}
+                className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50 cursor-pointer"
+              >
+                <Download className="h-4 w-4" />
+                {installingUpdate ? "Updating..." : "Update"}
               </button>
             </div>
           </div>

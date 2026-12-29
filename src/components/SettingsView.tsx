@@ -46,7 +46,7 @@ export function SettingsView({ settings, onSave, onLockUpdated }: Props) {
         setPendingUpdate(update);
         setUpdateMessage(`Update available: v${update.version}`);
       } else {
-        setUpdateMessage("You are on the latest version (v0.1.0).");
+        setUpdateMessage("You are on the latest version (v0.1.1).");
       }
     } catch (e) {
       setUpdateMessage(`Update check failed: ${String(e)}`);
@@ -327,13 +327,13 @@ export function SettingsView({ settings, onSave, onLockUpdated }: Props) {
             </h2>
           </div>
           <span className="rounded-full bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 text-xs font-medium text-slate-600 dark:text-slate-300">
-            v0.1.0
+            v0.1.1
           </span>
         </div>
 
         <ToggleRow
-          label="Automatically check for updates on startup"
-          description="Silently checks GitHub Releases on launch and notifies you when a signed update is ready."
+          label="Auto check for Updates"
+          description="Checks for a new version on startup and shows a popup so you can choose to update or skip."
           checked={draft.autoCheckUpdates}
           onChange={(v) => setDraft({ ...draft, autoCheckUpdates: v })}
         />
