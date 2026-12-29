@@ -100,6 +100,22 @@ export interface RunLog {
   details: string[];
 }
 
+export interface EmailSettings {
+  enabled: boolean;
+  smtpHost: string;
+  smtpPort: number;
+  security: "starttls" | "ssl" | "none";
+  username: string;
+  fromEmail: string;
+  fromName: string;
+  recipients: string[];
+  notifyOnSuccess: boolean;
+  notifyOnWarning: boolean;
+  notifyOnFailed: boolean;
+  jobFilterMode: "all" | "selected";
+  selectedJobIds: string[];
+}
+
 export interface AppSettings {
   theme: "system" | "light" | "dark";
   startWithOs: boolean;
@@ -111,6 +127,7 @@ export interface AppSettings {
   autoCheckUpdates: boolean;
   skippedUpdateVersion?: string | null;
   updateManifestUrl: string;
+  email: EmailSettings;
   defaultExclusions: string[];
 }
 

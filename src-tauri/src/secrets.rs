@@ -9,6 +9,7 @@ use rand::rngs::OsRng;
 
 const SERVICE_NAME: &str = "Easy2Backup";
 const APP_LOCK_HASH_KEY: &str = "app:lock_password_hash";
+const SMTP_PASSWORD_KEY: &str = "app:smtp_password";
 /// Windows Credential Manager caps blobs at 2,560 bytes (UTF-16LE = 1,280 code units).
 /// Keep each chunk well below that limit so long OAuth tokens (1,500–4,000+ chars) save cleanly.
 const MAX_CHUNK_UTF16_UNITS: usize = 900;
@@ -272,6 +273,18 @@ pub fn verify_app_lock_password(password: &str) -> bool {
 
 pub fn clear_app_lock_password() {
     let _ = delete_secret(APP_LOCK_HASH_KEY);
+}
+
+pub fn set_smtp_password(password: &str) -> Result<(), String> {
+    set_secret(SMTP_PASSWORD_KEY, password)
+}
+
+pub fn get_smtp_password() -> Option<String> {
+    get_secret(SMTP_PASSWORD_KEY)
+}
+
+pub fn clear_smtp_password() {
+    let _ = delete_secret(SMTP_PASSWORD_KEY);
 }
 
 #[cfg(test)]

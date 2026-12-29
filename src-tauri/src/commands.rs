@@ -1,9 +1,10 @@
 use crate::destinations::{build_backend, cloud::detect_all_cloud_folders};
+use crate::email;
 use crate::engine::{apply_retention, restore_snapshot, run_backup_job};
 use crate::models::{
     AppSettings, AppStateData, BackupJob, BackupProgressEvent, CloudDetectionResult,
-    ConnectionTestResult, Destination, RestoreRequest, RestoreResult, RunLog, RunStatus,
-    UpdateCheckResult,
+    ConnectionTestResult, Destination, EmailSettings, RestoreRequest, RestoreResult, RunLog,
+    RunStatus, UpdateCheckResult,
 };
 use crate::scheduler::compute_next_run;
 use crate::secrets;
@@ -89,6 +90,7 @@ pub async fn execute_job_internal(
 
     let default_exclusions = snapshot_state.settings.default_exclusions.clone();
     let show_notifications = snapshot_state.settings.show_notifications;
+    let email_settings = snapshot_state.settings.email.clone();
 
     // Mark job as running
     let _ = store.update(|state| {
@@ -156,6 +158,17 @@ pub async fn execute_job_internal(
         RunStatus::Running => format!("Easy2Backup: {} running", job.name),
     };
     send_toast(&app, show_notifications, &toast_title, &log.message);
+
+    // Send SMTP email notification in background if configured for this job & status
+    if email::should_send_email(&email_settings, &job.id, &log.status) {
+        let smtp_password = secrets::get_smtp_password();
+        let (subject, body) = email::build_backup_email_content(&log);
+        let email_cfg = email_settings.clone();
+        tokio::task::spawn_blocking(move || {
+            let _ = email::send_email_sync(&email_cfg, smtp_password.as_deref(), &subject, &body);
+        });
+    }
+
     let _ = app.emit("easy2backup://state-changed", ());
 
     Ok(log)
@@ -555,6 +568,37 @@ pub fn check_updates_sync(manifest_url: &str) -> UpdateCheckResult {
         notes,
         message,
     }
+}
+
+#[tauri::command]
+pub fn save_smtp_password(password: String) -> Result<(), String> {
+    if password.trim().is_empty() {
+        secrets::clear_smtp_password();
+        Ok(())
+    } else {
+        secrets::set_smtp_password(&password)
+    }
+}
+
+#[tauri::command]
+pub async fn send_test_email(
+    email_settings: EmailSettings,
+    smtp_password: Option<String>,
+) -> Result<(), String> {
+    let pwd = smtp_password
+        .filter(|p| !p.trim().is_empty())
+        .or_else(secrets::get_smtp_password);
+
+    tokio::task::spawn_blocking(move || {
+        email::send_email_sync(
+            &email_settings,
+            pwd.as_deref(),
+            "[Easy2Backup] Test Email Notification",
+            "Your Easy2Backup SMTP email notifications are configured and working properly.",
+        )
+    })
+    .await
+    .map_err(|e| format!("Test email worker panicked: {e}"))?
 }
 
 #[tauri::command]

@@ -44,6 +44,21 @@ const EMPTY_STATE: AppStateData = {
     autoCheckUpdates: true,
     skippedUpdateVersion: null,
     updateManifestUrl: "",
+    email: {
+      enabled: false,
+      smtpHost: "",
+      smtpPort: 587,
+      security: "starttls",
+      username: "",
+      fromEmail: "",
+      fromName: "Easy2Backup",
+      recipients: [],
+      notifyOnSuccess: false,
+      notifyOnWarning: true,
+      notifyOnFailed: true,
+      jobFilterMode: "all",
+      selectedJobIds: [],
+    },
     defaultExclusions: [],
   },
 };
@@ -197,7 +212,7 @@ export default function App() {
           </div>
           <div>
             <p className="text-sm font-bold leading-tight tracking-tight">Easy2Backup</p>
-            <p className="text-[10px] text-slate-400">v0.1.2 · Rust Engine</p>
+            <p className="text-[10px] text-slate-400">v0.1.3 · Rust Engine</p>
           </div>
         </div>
 
@@ -286,6 +301,7 @@ export default function App() {
           ) : (
             <SettingsView
               settings={state.settings}
+              jobs={state.jobs}
               onSave={handleSaveSettings}
               onLockUpdated={refreshState}
             />

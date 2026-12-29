@@ -13,6 +13,7 @@ import type {
   CloudDetectionResult,
   ConnectionTestResult,
   Destination,
+  EmailSettings,
   RestoreRequest,
   RestoreResult,
   RunLog,
@@ -46,6 +47,13 @@ export const api = {
     password: string | null;
     currentPassword: string | null;
   }) => invoke<AppSettings>("set_app_lock", params),
+  saveSmtpPassword: (password: string) =>
+    invoke<void>("save_smtp_password", { password }),
+  sendTestEmail: (emailSettings: EmailSettings, smtpPassword?: string | null) =>
+    invoke<void>("send_test_email", {
+      emailSettings,
+      smtpPassword: smtpPassword ?? null,
+    }),
   checkForUpdates: async (): Promise<Update | null> => {
     try {
       return await check();

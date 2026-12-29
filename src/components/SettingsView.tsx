@@ -1,21 +1,51 @@
 import { useState, useEffect } from "react";
-import { Save, CheckCircle2, Lock, RefreshCw, Download } from "lucide-react";
-import type { AppSettings } from "../types/backup";
+import { Save, CheckCircle2, Lock, RefreshCw, Download, Mail, Send } from "lucide-react";
+import type { AppSettings, BackupJob, EmailSettings } from "../types/backup";
 import { api } from "../lib/api";
 import type { Update } from "@tauri-apps/plugin-updater";
 
 interface Props {
   settings: AppSettings;
+  jobs: BackupJob[];
   onSave: (settings: AppSettings) => Promise<void>;
   onLockUpdated: () => Promise<void>;
 }
 
-export function SettingsView({ settings, onSave, onLockUpdated }: Props) {
+const DEFAULT_EMAIL: EmailSettings = {
+  enabled: false,
+  smtpHost: "",
+  smtpPort: 587,
+  security: "starttls",
+  username: "",
+  fromEmail: "",
+  fromName: "Easy2Backup",
+  recipients: [],
+  notifyOnSuccess: false,
+  notifyOnWarning: true,
+  notifyOnFailed: true,
+  jobFilterMode: "all",
+  selectedJobIds: [],
+};
+
+export function SettingsView({ settings, jobs, onSave, onLockUpdated }: Props) {
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [exclusionsText, setExclusionsText] = useState(
     settings.defaultExclusions.join("\n")
   );
   const [savedBanner, setSavedBanner] = useState(false);
+
+  // Email notification state
+  const [emailDraft, setEmailDraft] = useState<EmailSettings>(
+    settings.email ?? DEFAULT_EMAIL
+  );
+  const [recipientsText, setRecipientsText] = useState(
+    (settings.email?.recipients ?? []).join(", ")
+  );
+  const [smtpPassword, setSmtpPassword] = useState("");
+  const [sendingTestEmail, setSendingTestEmail] = useState(false);
+  const [emailMessage, setEmailMessage] = useState<{ ok: boolean; text: string } | null>(
+    null
+  );
 
   // App Lock state
   const [lockEnabled, setLockEnabled] = useState(settings.appLockEnabled);
@@ -46,7 +76,7 @@ export function SettingsView({ settings, onSave, onLockUpdated }: Props) {
         setPendingUpdate(update);
         setUpdateMessage(`Update available: v${update.version}`);
       } else {
-        setUpdateMessage("You are on the latest version (v0.1.2).");
+        setUpdateMessage("You are on the latest version (v0.1.3).");
       }
     } catch (e) {
       setUpdateMessage(`Update check failed: ${String(e)}`);
@@ -72,11 +102,40 @@ export function SettingsView({ settings, onSave, onLockUpdated }: Props) {
     setExclusionsText(settings.defaultExclusions.join("\n"));
     setLockEnabled(settings.appLockEnabled);
     setLockScope(settings.appLockScope || "app");
+    setEmailDraft(settings.email ?? DEFAULT_EMAIL);
+    setRecipientsText((settings.email?.recipients ?? []).join(", "));
   }, [settings]);
 
+  const parseRecipients = (raw: string) =>
+    raw
+      .split(/[\s,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+  const toggleEmailJob = (jobId: string) => {
+    setEmailDraft((prev) => {
+      const exists = prev.selectedJobIds.includes(jobId);
+      return {
+        ...prev,
+        selectedJobIds: exists
+          ? prev.selectedJobIds.filter((id) => id !== jobId)
+          : [...prev.selectedJobIds, jobId],
+      };
+    });
+  };
+
   const handleSave = async () => {
+    const normalizedEmail: EmailSettings = {
+      ...emailDraft,
+      recipients: parseRecipients(recipientsText),
+    };
+    if (smtpPassword.trim()) {
+      await api.saveSmtpPassword(smtpPassword);
+      setSmtpPassword("");
+    }
     await onSave({
       ...draft,
+      email: normalizedEmail,
       defaultExclusions: exclusionsText
         .split("\n")
         .map((s) => s.trim())
@@ -84,6 +143,57 @@ export function SettingsView({ settings, onSave, onLockUpdated }: Props) {
     });
     setSavedBanner(true);
     setTimeout(() => setSavedBanner(false), 2500);
+  };
+
+  const handleSaveEmail = async () => {
+    setEmailMessage(null);
+    const normalizedEmail: EmailSettings = {
+      ...emailDraft,
+      recipients: parseRecipients(recipientsText),
+    };
+    try {
+      if (smtpPassword.trim()) {
+        await api.saveSmtpPassword(smtpPassword);
+        setSmtpPassword("");
+      }
+      await onSave({
+        ...draft,
+        email: normalizedEmail,
+        defaultExclusions: exclusionsText
+          .split("\n")
+          .map((s) => s.trim())
+          .filter(Boolean),
+      });
+      setEmailMessage({
+        ok: true,
+        text: "Email notification settings saved (SMTP password stored in OS keyring).",
+      });
+    } catch (e) {
+      setEmailMessage({ ok: false, text: String(e) });
+    }
+  };
+
+  const handleSendTestEmail = async () => {
+    setEmailMessage(null);
+    setSendingTestEmail(true);
+    const normalizedEmail: EmailSettings = {
+      ...emailDraft,
+      recipients: parseRecipients(recipientsText),
+    };
+    try {
+      await api.sendTestEmail(
+        normalizedEmail,
+        smtpPassword.trim() ? smtpPassword : null
+      );
+      setEmailMessage({
+        ok: true,
+        text: "Test email sent! Check your recipient inbox(es).",
+      });
+    } catch (e) {
+      setEmailMessage({ ok: false, text: String(e) });
+    } finally {
+      setSendingTestEmail(false);
+    }
   };
 
   const handleSaveLock = async () => {
@@ -222,6 +332,268 @@ export function SettingsView({ settings, onSave, onLockUpdated }: Props) {
         </div>
       </div>
 
+      {/* Email Notifications (SMTP) */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4 shadow-xs">
+        <div className="flex items-center gap-2">
+          <Mail className="h-4 w-4 text-blue-600" />
+          <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+            Email Notifications (SMTP)
+          </h2>
+        </div>
+
+        <ToggleRow
+          label="Enable email notifications"
+          description="Send backup reports using your own SMTP server and choose which events and jobs trigger emails."
+          checked={emailDraft.enabled}
+          onChange={(v) => setEmailDraft({ ...emailDraft, enabled: v })}
+        />
+
+        {emailDraft.enabled && (
+          <div className="space-y-4 pt-3 border-t border-slate-100 dark:border-slate-800">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  SMTP Host
+                </label>
+                <input
+                  value={emailDraft.smtpHost}
+                  onChange={(e) =>
+                    setEmailDraft({ ...emailDraft, smtpHost: e.target.value })
+                  }
+                  placeholder="smtp.gmail.com"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  Port
+                </label>
+                <input
+                  type="number"
+                  value={emailDraft.smtpPort}
+                  onChange={(e) =>
+                    setEmailDraft({
+                      ...emailDraft,
+                      smtpPort: Number(e.target.value) || 587,
+                    })
+                  }
+                  placeholder="587"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  Security
+                </label>
+                <select
+                  value={emailDraft.security}
+                  onChange={(e) =>
+                    setEmailDraft({
+                      ...emailDraft,
+                      security: e.target.value as EmailSettings["security"],
+                    })
+                  }
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+                >
+                  <option value="starttls">STARTTLS (Port 587 — recommended)</option>
+                  <option value="ssl">SSL / TLS (Port 465)</option>
+                  <option value="none">None (unencrypted local relay)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  Sender Name
+                </label>
+                <input
+                  value={emailDraft.fromName}
+                  onChange={(e) =>
+                    setEmailDraft({ ...emailDraft, fromName: e.target.value })
+                  }
+                  placeholder="Easy2Backup"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  SMTP Username
+                </label>
+                <input
+                  value={emailDraft.username}
+                  onChange={(e) =>
+                    setEmailDraft({ ...emailDraft, username: e.target.value })
+                  }
+                  placeholder="you@example.com"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  SMTP Password / App Password
+                </label>
+                <input
+                  type="password"
+                  value={smtpPassword}
+                  onChange={(e) => setSmtpPassword(e.target.value)}
+                  placeholder="Leave blank to keep saved password"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  From Email
+                </label>
+                <input
+                  value={emailDraft.fromEmail}
+                  onChange={(e) =>
+                    setEmailDraft({ ...emailDraft, fromEmail: e.target.value })
+                  }
+                  placeholder="backups@example.com (defaults to username)"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  Recipient Email(s)
+                </label>
+                <input
+                  value={recipientsText}
+                  onChange={(e) => setRecipientsText(e.target.value)}
+                  placeholder="you@example.com, team@example.com"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Which emails to receive
+              </p>
+              <div className="flex flex-wrap gap-4 text-xs text-slate-700 dark:text-slate-300">
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={emailDraft.notifyOnSuccess}
+                    onChange={(e) =>
+                      setEmailDraft({ ...emailDraft, notifyOnSuccess: e.target.checked })
+                    }
+                    className="rounded accent-blue-600"
+                  />
+                  Successful backups
+                </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={emailDraft.notifyOnWarning}
+                    onChange={(e) =>
+                      setEmailDraft({ ...emailDraft, notifyOnWarning: e.target.checked })
+                    }
+                    className="rounded accent-blue-600"
+                  />
+                  Warnings / cancelled
+                </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={emailDraft.notifyOnFailed}
+                    onChange={(e) =>
+                      setEmailDraft({ ...emailDraft, notifyOnFailed: e.target.checked })
+                    }
+                    className="rounded accent-blue-600"
+                  />
+                  Failed backups
+                </label>
+              </div>
+            </div>
+
+            <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Which backups trigger emails
+              </p>
+              <select
+                value={emailDraft.jobFilterMode}
+                onChange={(e) =>
+                  setEmailDraft({
+                    ...emailDraft,
+                    jobFilterMode: e.target.value as EmailSettings["jobFilterMode"],
+                  })
+                }
+                className="w-full max-w-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+              >
+                <option value="all">All backup jobs</option>
+                <option value="selected">Only selected backup jobs</option>
+              </select>
+
+              {emailDraft.jobFilterMode === "selected" && (
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 max-h-40 overflow-y-auto">
+                  {jobs.length === 0 ? (
+                    <p className="p-2.5 text-xs text-slate-400">
+                      No backup jobs created yet.
+                    </p>
+                  ) : (
+                    jobs.map((job) => (
+                      <label
+                        key={job.id}
+                        className="flex items-center gap-2 px-3 py-2 text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={emailDraft.selectedJobIds.includes(job.id)}
+                          onChange={() => toggleEmailJob(job.id)}
+                          className="rounded accent-blue-600"
+                        />
+                        {job.name}
+                      </label>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {emailMessage && (
+          <p
+            className={`text-xs rounded-md px-3 py-2 ${
+              emailMessage.ok
+                ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300"
+                : "bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300"
+            }`}
+          >
+            {emailMessage.text}
+          </p>
+        )}
+
+        <div className="flex justify-end gap-2">
+          {emailDraft.enabled && (
+            <button
+              type="button"
+              onClick={handleSendTestEmail}
+              disabled={sendingTestEmail}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-3.5 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+            >
+              <Send className="h-4 w-4" />
+              {sendingTestEmail ? "Sending..." : "Send Test Email"}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleSaveEmail}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 cursor-pointer"
+          >
+            <Save className="h-4 w-4" /> Save Email Settings
+          </button>
+        </div>
+      </div>
+
       {/* Security / App Lock */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4 shadow-xs">
         <div className="flex items-center gap-2">
@@ -327,7 +699,7 @@ export function SettingsView({ settings, onSave, onLockUpdated }: Props) {
             </h2>
           </div>
           <span className="rounded-full bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 text-xs font-medium text-slate-600 dark:text-slate-300">
-            v0.1.2
+            v0.1.3
           </span>
         </div>
 

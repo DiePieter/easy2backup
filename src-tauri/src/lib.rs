@@ -1,6 +1,7 @@
 pub mod commands;
 pub mod crypto;
 pub mod destinations;
+pub mod email;
 pub mod engine;
 pub mod hasher;
 pub mod models;
@@ -180,6 +181,8 @@ pub fn run() {
             commands::clear_logs,
             commands::verify_app_lock,
             commands::set_app_lock,
+            commands::save_smtp_password,
+            commands::send_test_email,
             commands::check_for_updates,
         ])
         .run(tauri::generate_context!())

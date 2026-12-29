@@ -192,8 +192,52 @@ pub struct AppSettings {
     pub skipped_update_version: Option<String>,
     #[serde(default)]
     pub update_manifest_url: String,
+    #[serde(default)]
+    pub email: EmailSettings,
     #[serde(default = "default_exclusions")]
     pub default_exclusions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmailSettings {
+    pub enabled: bool,
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    /// "starttls" | "ssl" | "none"
+    pub security: String,
+    pub username: String,
+    pub from_email: String,
+    pub from_name: String,
+    #[serde(default)]
+    pub recipients: Vec<String>,
+    pub notify_on_success: bool,
+    pub notify_on_warning: bool,
+    pub notify_on_failed: bool,
+    /// "all" | "selected"
+    pub job_filter_mode: String,
+    #[serde(default)]
+    pub selected_job_ids: Vec<String>,
+}
+
+impl Default for EmailSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            smtp_host: String::new(),
+            smtp_port: 587,
+            security: "starttls".to_string(),
+            username: String::new(),
+            from_email: String::new(),
+            from_name: "Easy2Backup".to_string(),
+            recipients: Vec::new(),
+            notify_on_success: false,
+            notify_on_warning: true,
+            notify_on_failed: true,
+            job_filter_mode: "all".to_string(),
+            selected_job_ids: Vec::new(),
+        }
+    }
 }
 
 pub fn default_true() -> bool {
@@ -242,6 +286,7 @@ impl Default for AppSettings {
             auto_check_updates: true,
             skipped_update_version: None,
             update_manifest_url: String::new(),
+            email: EmailSettings::default(),
             default_exclusions: default_exclusions(),
         }
     }
