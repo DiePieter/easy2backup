@@ -46,7 +46,7 @@ export function SettingsView({ settings, onSave, onLockUpdated }: Props) {
         setPendingUpdate(update);
         setUpdateMessage(`Update available: v${update.version}`);
       } else {
-        setUpdateMessage("You are on the latest version (v0.1.1).");
+        setUpdateMessage("You are on the latest version (v0.1.2).");
       }
     } catch (e) {
       setUpdateMessage(`Update check failed: ${String(e)}`);
@@ -327,7 +327,7 @@ export function SettingsView({ settings, onSave, onLockUpdated }: Props) {
             </h2>
           </div>
           <span className="rounded-full bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 text-xs font-medium text-slate-600 dark:text-slate-300">
-            v0.1.1
+            v0.1.2
           </span>
         </div>
 

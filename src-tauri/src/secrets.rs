@@ -9,6 +9,9 @@ use rand::rngs::OsRng;
 
 const SERVICE_NAME: &str = "Easy2Backup";
 const APP_LOCK_HASH_KEY: &str = "app:lock_password_hash";
+/// Windows Credential Manager caps blobs at 2,560 bytes (UTF-16LE = 1,280 code units).
+/// Keep each chunk well below that limit so long OAuth tokens (1,500–4,000+ chars) save cleanly.
+const MAX_CHUNK_UTF16_UNITS: usize = 900;
 
 /// Destination config keys that must be stored in the OS keyring rather than `state.json`.
 pub const SECRET_DEST_FIELDS: &[&str] = &[
@@ -30,27 +33,119 @@ pub fn dest_secret_key(dest_id: &str, field: &str) -> String {
     format!("dest:{dest_id}:{field}")
 }
 
-pub fn set_secret(key: &str, value: &str) -> Result<(), String> {
-    if value.trim().is_empty() {
-        return delete_secret(key);
+fn chunk_count_key(key: &str) -> String {
+    format!("{key}#chunks")
+}
+
+fn chunk_item_key(key: &str, index: usize) -> String {
+    format!("{key}#chunk:{index}")
+}
+
+/// Splits a string into chunks where each chunk fits within `max_utf16_units` UTF-16 code units.
+fn split_into_utf16_chunks(value: &str, max_utf16_units: usize) -> Vec<String> {
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    let mut units = 0usize;
+
+    for ch in value.chars() {
+        let ch_units = ch.len_utf16();
+        if units + ch_units > max_utf16_units && !current.is_empty() {
+            chunks.push(current);
+            current = String::new();
+            units = 0;
+        }
+        current.push(ch);
+        units += ch_units;
     }
-    let entry = entry_for(key)?;
-    entry
-        .set_password(value)
-        .map_err(|e| format!("Failed saving secret to OS keyring: {e}"))
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    chunks
 }
 
-pub fn get_secret(key: &str) -> Option<String> {
-    let entry = Entry::new(SERVICE_NAME, key).ok()?;
-    entry.get_password().ok().filter(|s| !s.is_empty())
-}
-
-pub fn delete_secret(key: &str) -> Result<(), String> {
+fn delete_raw_entry(key: &str) -> Result<(), String> {
     let entry = entry_for(key)?;
     match entry.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(e) => Err(format!("Failed deleting secret from OS keyring: {e}")),
     }
+}
+
+fn clear_chunk_entries(key: &str) {
+    let count = Entry::new(SERVICE_NAME, &chunk_count_key(key))
+        .ok()
+        .and_then(|e| e.get_password().ok())
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0);
+    for i in 0..count {
+        let _ = delete_raw_entry(&chunk_item_key(key, i));
+    }
+    let _ = delete_raw_entry(&chunk_count_key(key));
+}
+
+pub fn set_secret(key: &str, value: &str) -> Result<(), String> {
+    if value.trim().is_empty() {
+        return delete_secret(key);
+    }
+
+    // Clear any prior chunked entries before writing the new value
+    clear_chunk_entries(key);
+
+    let utf16_len = value.encode_utf16().count();
+    if utf16_len <= MAX_CHUNK_UTF16_UNITS {
+        let entry = entry_for(key)?;
+        return entry
+            .set_password(value)
+            .map_err(|e| format!("Failed saving secret to OS keyring: {e}"));
+    }
+
+    // Store oversized secrets (e.g. 1,500+ char OneDrive/Google OAuth tokens) across chunks
+    let chunks = split_into_utf16_chunks(value, MAX_CHUNK_UTF16_UNITS);
+    for (i, chunk) in chunks.iter().enumerate() {
+        let entry = entry_for(&chunk_item_key(key, i))?;
+        entry
+            .set_password(chunk)
+            .map_err(|e| format!("Failed saving secret chunk {i} to OS keyring: {e}"))?;
+    }
+    let count_entry = entry_for(&chunk_count_key(key))?;
+    count_entry
+        .set_password(&chunks.len().to_string())
+        .map_err(|e| format!("Failed saving secret chunk count to OS keyring: {e}"))?;
+
+    // Remove the unchunked entry so get_secret always prefers the chunked value
+    let _ = delete_raw_entry(key);
+    Ok(())
+}
+
+pub fn get_secret(key: &str) -> Option<String> {
+    if let Some(count_str) = Entry::new(SERVICE_NAME, &chunk_count_key(key))
+        .ok()
+        .and_then(|e| e.get_password().ok())
+    {
+        if let Ok(count) = count_str.parse::<usize>() {
+            if count > 0 {
+                let mut combined = String::new();
+                for i in 0..count {
+                    let part = Entry::new(SERVICE_NAME, &chunk_item_key(key, i))
+                        .ok()?
+                        .get_password()
+                        .ok()?;
+                    combined.push_str(&part);
+                }
+                if !combined.is_empty() {
+                    return Some(combined);
+                }
+            }
+        }
+    }
+
+    let entry = Entry::new(SERVICE_NAME, key).ok()?;
+    entry.get_password().ok().filter(|s| !s.is_empty())
+}
+
+pub fn delete_secret(key: &str) -> Result<(), String> {
+    clear_chunk_entries(key);
+    delete_raw_entry(key)
 }
 
 /// Moves a job's encryption password into the OS keyring and strips it from the struct
@@ -195,5 +290,17 @@ mod tests {
         assert_ne!(hash, "hunter2!");
         assert!(verify_password_hash("hunter2!", &hash));
         assert!(!verify_password_hash("wrong", &hash));
+    }
+
+    #[test]
+    fn splits_long_oauth_tokens_into_keyring_safe_chunks() {
+        let token: String = "M.C524_SN1.0.U.-".repeat(130); // 2,080 chars (> 1,561 OneDrive token)
+        assert!(token.len() > 1561);
+        let chunks = split_into_utf16_chunks(&token, MAX_CHUNK_UTF16_UNITS);
+        assert_eq!(chunks.len(), 3);
+        for chunk in &chunks {
+            assert!(chunk.encode_utf16().count() <= MAX_CHUNK_UTF16_UNITS);
+        }
+        assert_eq!(chunks.concat(), token);
     }
 }
