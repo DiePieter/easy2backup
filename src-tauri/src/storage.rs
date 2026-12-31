@@ -2,6 +2,7 @@ use crate::models::AppStateData;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 #[derive(Clone)]
 pub struct StateStore {
@@ -37,6 +38,19 @@ impl StateStore {
 
     pub fn read(&self) -> AppStateData {
         self.inner.read().expect("state lock poisoned").clone()
+    }
+
+    pub fn app_lock_enabled(&self) -> bool {
+        self.inner.read().expect("state lock poisoned").settings.app_lock_enabled
+    }
+
+    /// How long the PC may be unused before the app locks, or `None` without App Lock.
+    pub fn auto_lock_after(&self) -> Option<Duration> {
+        let state = self.inner.read().expect("state lock poisoned");
+        let settings = &state.settings;
+        settings
+            .app_lock_enabled
+            .then(|| Duration::from_secs(u64::from(settings.auto_lock_minutes.max(1)) * 60))
     }
 
     pub fn update<F, R>(&self, f: F) -> Result<R, String>

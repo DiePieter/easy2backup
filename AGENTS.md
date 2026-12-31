@@ -5,11 +5,11 @@ This document gives any AI coding agent or contributor complete context on how *
 ## Quick Facts
 
 - **Repo**: `https://github.com/DiePieter/easy2backup` (branch `main`)
-- **Version**: `0.1.8`
+- **Version**: `0.1.9`
 - **Stack**: Rust + Tauri v2 backend (`src-tauri/`), React 19 + TypeScript + Vite + Tailwind CSS v4 frontend (`src/`)
 - **State file**: `%APPDATA%\Easy2Backup\state.json` (Windows) / OS config dir via `dirs::config_dir()`
 - **Package manager**: `npm` (not `pnpm`)
-- **Tests**: `34` Rust unit tests passing; frontend builds cleanly to `dist/` (~89 kB gzipped JS)
+- **Tests**: `40` Rust unit tests passing; frontend builds cleanly to `dist/` (~89 kB gzipped JS)
 
 ## Commands
 
@@ -91,6 +91,12 @@ npm run tauri build
 11. **Only one open copy**
    - `tauri-plugin-single-instance` must be the first plugin. Change saved state only from `setup` onwards (`prepare_state`), never before the builder runs, or a second launch could alter the state of the open copy.
 
+12. **Auto-lock follows PC use, not app use**
+   - `idle.rs` reads the PC-wide last input time and emits `easy2backup://auto-lock`; `App.tsx` holds the locked state.
+   - Keep the screens mounted (hidden) while locked, so unsaved edits and restore progress survive.
+   - Every way for a user to close the app must go through `request_quit` in `lib.rs`, which asks for the App Lock password; `quit_app` checks it in Rust.
+   - With `appLockScope === "settings"`, anything that changes a job or stops a backup goes through `protect` in `App.tsx`; the Destinations and Settings tabs sit inside `LockedArea`. Running a backup, restoring and clearing logs stay open.
+
 ## Current State & Known Cleanup / Future Work
 
 - **Unused legacy update check code**: `commands::check_for_updates` / `commands::check_updates_sync` and `AppSettings.update_manifest_url` still exist in Rust/models (and `parse_semver` has a unit test) even though the frontend now uses `@tauri-apps/plugin-updater`. Safe to remove or keep if a custom non-Tauri check is ever wanted.
@@ -101,5 +107,5 @@ npm run tauri build
   3. ~~Replace the placeholder icon.~~ Done: the logo sources are `public/logo.svg` (e2b, 40 px and up) and `public/logo-small.svg` (just the 2, for 32 px and below, including the tray). Regenerate `src-tauri/icons/` from them if they change.
   4. Windows Authenticode code-signing for installers (removes SmartScreen warning).
   5. Optional fallback/warning UX for headless Linux environments without a Secret Service daemon.
-  6. Extend `appLockScope === "settings"` gate if you also want to lock job/destination edits & deletions (currently it strictly locks the **Settings** tab).
+  6. ~~Extend the `appLockScope === "settings"` lock to jobs and destinations.~~ Done.
   7. Remove the snapshot helper automatically when the app is uninstalled (currently Settings → Remove Helper).

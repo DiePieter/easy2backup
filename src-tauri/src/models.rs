@@ -194,6 +194,9 @@ pub struct AppSettings {
     pub app_lock_enabled: bool,
     #[serde(default = "default_app_lock_scope")]
     pub app_lock_scope: String, // "app" | "settings"
+    /// Lock after this many minutes without anyone using the PC (see `AUTO_LOCK_MINUTES`)
+    #[serde(default = "default_auto_lock_minutes")]
+    pub auto_lock_minutes: u32,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
     #[serde(default)]
@@ -263,6 +266,13 @@ pub struct UpdateCheckResult {
     pub message: String,
 }
 
+/// The auto-lock times offered in Settings.
+pub const AUTO_LOCK_MINUTES: [u32; 4] = [5, 30, 60, 360];
+
+pub fn default_auto_lock_minutes() -> u32 {
+    30
+}
+
 pub fn default_app_lock_scope() -> String {
     "app".to_string()
 }
@@ -291,6 +301,7 @@ impl Default for AppSettings {
             run_missed_on_startup: true,
             app_lock_enabled: false,
             app_lock_scope: default_app_lock_scope(),
+            auto_lock_minutes: default_auto_lock_minutes(),
             auto_check_updates: true,
             skipped_update_version: None,
             update_manifest_url: String::new(),

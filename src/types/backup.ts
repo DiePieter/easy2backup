@@ -132,6 +132,8 @@ export interface AppSettings {
   runMissedOnStartup: boolean;
   appLockEnabled: boolean;
   appLockScope: "app" | "settings";
+  /** Minutes the whole PC must be unused before the app locks itself */
+  autoLockMinutes: number;
   autoCheckUpdates: boolean;
   skippedUpdateVersion?: string | null;
   updateManifestUrl: string;

@@ -5,6 +5,7 @@ pub mod destinations;
 pub mod email;
 pub mod engine;
 pub mod hasher;
+pub mod idle;
 pub mod models;
 pub mod scheduler;
 pub mod secrets;
@@ -29,6 +30,17 @@ fn show_main_window(app: &tauri::AppHandle) {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
+    }
+}
+
+/// Closes the app, or asks for the password first when App Lock is on, so that nobody
+/// else can stop the backups.
+fn request_quit(app: &tauri::AppHandle, store: &StateStore) {
+    if store.app_lock_enabled() {
+        show_main_window(app);
+        let _ = app.emit("easy2backup://confirm-quit", ());
+    } else {
+        app.exit(0);
     }
 }
 
@@ -57,9 +69,11 @@ pub fn run() {
 
     let scheduler_store = store.clone();
     let scheduler_activity = activity.clone();
-    let tray_store = store.clone();
+    let window_store = store.clone();
+    let quit_store = store.clone();
     let update_store = store.clone();
     let setup_store = store.clone();
+    let lock_store = store.clone();
 
     tauri::Builder::default()
         // Must stay the first plugin: a second copy exits here, before it can touch
@@ -87,6 +101,7 @@ pub fn run() {
 
             let app_handle = app.handle().clone();
             let update_app = app_handle.clone();
+            let lock_app = app_handle.clone();
 
             // Build System Tray with embedded PNG icon and keep handle alive
             let show_i = MenuItem::with_id(app, "show", "Open Easy2Backup", true, None::<&str>)?;
@@ -101,11 +116,9 @@ pub fn run() {
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .tooltip("Easy2Backup — Backup Scheduler")
-                .on_menu_event(|app, event| match event.id.as_ref() {
+                .on_menu_event(move |app, event| match event.id.as_ref() {
                     "show" => show_main_window(app),
-                    "quit" => {
-                        app.exit(0);
-                    }
+                    "quit" => request_quit(app, &quit_store),
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
@@ -152,6 +165,19 @@ pub fn run() {
                 }
             });
 
+            // Lock the app once nobody has used the PC for the chosen time
+            tauri::async_runtime::spawn(async move {
+                let mut watch = idle::IdleWatch::default();
+                loop {
+                    if let Some((now, last_input)) = idle::read_clock() {
+                        if watch.should_lock(now, last_input, lock_store.auto_lock_after()) {
+                            let _ = lock_app.emit("easy2backup://auto-lock", ());
+                        }
+                    }
+                    tokio::time::sleep(idle::CHECK_EVERY).await;
+                }
+            });
+
             // Silent background update check on startup if enabled and feed URL is set
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(Duration::from_secs(5)).await;
@@ -172,9 +198,12 @@ pub fn run() {
         })
         .on_window_event(move |window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                if tray_store.read().settings.minimize_to_tray {
+                if window_store.read().settings.minimize_to_tray {
                     api.prevent_close();
                     let _ = window.hide();
+                } else if window_store.app_lock_enabled() {
+                    api.prevent_close();
+                    request_quit(window.app_handle(), &window_store);
                 }
             }
         })
@@ -197,6 +226,7 @@ pub fn run() {
             commands::save_settings,
             commands::clear_logs,
             commands::verify_app_lock,
+            commands::quit_app,
             commands::set_app_lock,
             commands::save_smtp_password,
             commands::send_test_email,

@@ -26,7 +26,7 @@ Repository: https://github.com/DiePieter/easy2backup
 - **Security & Integrity**
   - Optional **AES-256-GCM + Argon2id** password-based file encryption
   - **SHA-256** checksum generation and verification on backup & restore
-  - **App Lock** (password-protect either the entire app on startup or Settings only; Argon2id-hashed in the OS keyring)
+  - **App Lock** (password-protect either the entire app on startup, or only changes to settings, jobs and destinations; Argon2id-hashed in the OS keyring). Locks itself after 5 minutes, 30 minutes, 1 hour or 6 hours without anyone using the PC, and asks for the password before quitting
   - All secrets (encryption passwords, S3 secret keys, OAuth tokens, App Lock hash) are stored in the **OS native keyring** via `keyring` v3:
     - Windows → Windows Credential Manager
     - macOS → macOS Keychain

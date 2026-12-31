@@ -59,6 +59,7 @@ export function SettingsView({
   const [lockScope, setLockScope] = useState<"app" | "settings">(
     settings.appLockScope || "app"
   );
+  const [autoLockMinutes, setAutoLockMinutes] = useState(settings.autoLockMinutes);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -104,7 +105,7 @@ export function SettingsView({
         setPendingUpdate(update);
         setUpdateMessage(`Update available: v${update.version}`);
       } else {
-        setUpdateMessage("You are on the latest version (v0.1.8).");
+        setUpdateMessage("You are on the latest version (v0.1.9).");
       }
     } catch (e) {
       setUpdateMessage(`Update check failed: ${String(e)}`);
@@ -118,6 +119,7 @@ export function SettingsView({
     setExclusionsText(settings.defaultExclusions.join("\n"));
     setLockEnabled(settings.appLockEnabled);
     setLockScope(settings.appLockScope || "app");
+    setAutoLockMinutes(settings.autoLockMinutes);
     setEmailDraft(settings.email ?? DEFAULT_EMAIL);
     setRecipientsText((settings.email?.recipients ?? []).join(", "));
   }, [settings]);
@@ -240,6 +242,7 @@ export function SettingsView({
       await api.setAppLock({
         enabled: lockEnabled,
         scope: lockScope,
+        autoLockMinutes,
         password: newPassword.trim() ? newPassword : null,
         currentPassword: currentPassword || null,
       });
@@ -621,7 +624,7 @@ export function SettingsView({
 
         <ToggleRow
           label="Require a password"
-          description="Prevent unauthorized changes to Easy2Backup. Scheduled backups still run normally in the background."
+          description="Prevent unauthorized changes to Easy2Backup, and ask for the password before quitting. Scheduled backups still run while it is locked."
           checked={lockEnabled}
           onChange={setLockEnabled}
         />
@@ -641,8 +644,33 @@ export function SettingsView({
                   className="w-full max-w-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
                 >
                   <option value="app">Entire app (lock on startup)</option>
-                  <option value="settings">Settings & configuration only</option>
+                  <option value="settings">Settings, jobs and destinations only</option>
                 </select>
+              </div>
+            )}
+
+            {lockEnabled && (
+              <div>
+                <label
+                  htmlFor="auto-lock"
+                  className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+                >
+                  Lock automatically after
+                </label>
+                <select
+                  id="auto-lock"
+                  value={autoLockMinutes}
+                  onChange={(e) => setAutoLockMinutes(Number(e.target.value))}
+                  className="w-full max-w-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+                >
+                  <option value={5}>5 minutes</option>
+                  <option value={30}>30 minutes</option>
+                  <option value={60}>1 hour</option>
+                  <option value={360}>6 hours</option>
+                </select>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Only counts while nobody is using this PC. Using any program restarts the timer.
+                </p>
               </div>
             )}
 
@@ -754,7 +782,7 @@ export function SettingsView({
             </h2>
           </div>
           <span className="rounded-full bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 text-xs font-medium text-slate-600 dark:text-slate-300">
-            v0.1.8
+            v0.1.9
           </span>
         </div>
 

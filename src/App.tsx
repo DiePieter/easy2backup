@@ -26,6 +26,7 @@ import { SettingsView } from "./components/SettingsView";
 import { JobEditorModal } from "./components/JobEditorModal";
 import { UpdateModal } from "./components/UpdateModal";
 import { LockScreen } from "./components/LockScreen";
+import { PasswordDialog } from "./components/PasswordDialog";
 
 type NavTab = "dashboard" | "destinations" | "restore" | "logs" | "settings";
 
@@ -42,6 +43,7 @@ const EMPTY_STATE: AppStateData = {
     runMissedOnStartup: true,
     appLockEnabled: false,
     appLockScope: "app",
+    autoLockMinutes: 30,
     autoCheckUpdates: true,
     skippedUpdateVersion: null,
     updateManifestUrl: "",
@@ -64,6 +66,30 @@ const EMPTY_STATE: AppStateData = {
   },
 };
 
+/** A tab that shows the lock screen while locked. Its contents stay loaded but hidden. */
+function LockedArea({
+  locked,
+  title,
+  subtitle,
+  onUnlock,
+  children,
+}: {
+  locked: boolean;
+  title: string;
+  subtitle: string;
+  onUnlock: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <>
+      {locked && (
+        <LockScreen fullScreen={false} title={title} subtitle={subtitle} onUnlock={onUnlock} />
+      )}
+      <div className={locked ? "hidden" : undefined}>{children}</div>
+    </>
+  );
+}
+
 export default function App() {
   const [tab, setTab] = useState<NavTab>("dashboard");
   const [state, setState] = useState<AppStateData>(EMPTY_STATE);
@@ -72,6 +98,9 @@ export default function App() {
   const [jobModalOpen, setJobModalOpen] = useState(false);
   const [noDestModalOpen, setNoDestModalOpen] = useState(false);
   const [unlocked, setUnlocked] = useState(false);
+  const [quitDialogOpen, setQuitDialogOpen] = useState(false);
+  // What to do once the password is entered, while the unlock dialog is open
+  const [afterUnlock, setAfterUnlock] = useState<{ run: () => void } | null>(null);
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const installer = useUpdateInstaller();
@@ -91,6 +120,8 @@ export default function App() {
     refreshState();
     let unlistenState: (() => void) | undefined;
     let unlistenProg: (() => void) | undefined;
+    let unlistenLock: (() => void) | undefined;
+    let unlistenQuit: (() => void) | undefined;
 
     api
       .onStateChanged(() => {
@@ -110,9 +141,28 @@ export default function App() {
       })
       .catch(() => {});
 
+    api
+      .onAutoLock(() => {
+        setUnlocked(false);
+        setQuitDialogOpen(false);
+      })
+      .then((fn) => {
+        unlistenLock = fn;
+      })
+      .catch(() => {});
+
+    api
+      .onQuitRequested(() => setQuitDialogOpen(true))
+      .then((fn) => {
+        unlistenQuit = fn;
+      })
+      .catch(() => {});
+
     return () => {
       unlistenState?.();
       unlistenProg?.();
+      unlistenLock?.();
+      unlistenQuit?.();
     };
   }, [refreshState]);
 
@@ -217,19 +267,64 @@ export default function App() {
   ];
 
   const isLocked = state.settings.appLockEnabled && !unlocked;
-  if (isLocked && state.settings.appLockScope !== "settings") {
-    return <LockScreen fullScreen onUnlock={() => setUnlocked(true)} />;
-  }
+  const settingsLocked = isLocked && state.settings.appLockScope === "settings";
+  const appLocked = isLocked && !settingsLocked;
 
+  /** Runs a change to jobs or backups, asking for the password first if needed. */
+  const protect = (run: () => void) => {
+    if (settingsLocked) setAfterUnlock({ run });
+    else run();
+  };
+
+  // A job that is open when the lock starts is hidden until the password is entered.
+  useEffect(() => {
+    if (settingsLocked && jobModalOpen) setAfterUnlock({ run: () => {} });
+    if (!settingsLocked) setAfterUnlock(null);
+  }, [settingsLocked]);
+
+  const handleUnlock = async (password: string) => {
+    if (!(await api.verifyAppLock(password))) {
+      throw new Error("Incorrect password. Please try again.");
+    }
+    setUnlocked(true);
+    afterUnlock?.run();
+    setAfterUnlock(null);
+  };
+
+  // While locked, the screens stay loaded but hidden, so an auto-lock doesn't throw
+  // away a half-edited job or the progress of a restore.
   return (
-    <div className="flex h-screen w-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+    <>
+    {appLocked && <LockScreen fullScreen onUnlock={() => setUnlocked(true)} />}
+    {settingsLocked && afterUnlock && !quitDialogOpen && (
+      <PasswordDialog
+        title="Password Required"
+        text="Backup jobs, destinations and settings are locked. Enter your App Lock password to continue."
+        confirmLabel="Unlock"
+        onSubmit={handleUnlock}
+        onCancel={() => setAfterUnlock(null)}
+      />
+    )}
+    {quitDialogOpen && (
+      <PasswordDialog
+        title="Quit Easy2Backup?"
+        text="Backups won't run until you open it again. Enter your App Lock password to quit."
+        confirmLabel="Quit"
+        danger
+        onSubmit={api.quitApp}
+        onCancel={() => setQuitDialogOpen(false)}
+      />
+    )}
+    <div
+      className={`${appLocked ? "hidden" : "flex"} h-screen w-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100`}
+    >
       {/* Sidebar */}
       <aside className="w-56 shrink-0 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col">
         <div className="flex items-center gap-2.5 px-5 py-5 border-b border-slate-100 dark:border-slate-800">
           <img src="/logo.svg" alt="" className="h-10 w-10 shrink-0" />
           <div>
             <p className="text-sm font-bold leading-tight tracking-tight">Easy2Backup</p>
-            <p className="text-[10px] text-slate-400">v0.1.8 · Rust Engine</p>
+            <p className="text-[10px] text-slate-400">v0.1.9 · Rust Engine</p>
           </div>
         </div>
 
@@ -287,43 +382,52 @@ export default function App() {
             destinations={state.destinations}
             snapshots={state.snapshots}
             progress={progress}
-            onNewJob={() => {
-              if (state.destinations.length === 0) {
-                setNoDestModalOpen(true);
-                return;
-              }
-              setEditingJob(null);
-              setJobModalOpen(true);
-            }}
-            onEditJob={(job) => {
-              setEditingJob(job);
-              setJobModalOpen(true);
-            }}
-            onDeleteJob={handleDeleteJob}
-            onToggleJob={handleToggleJob}
+            onNewJob={() =>
+              protect(() => {
+                if (state.destinations.length === 0) {
+                  setNoDestModalOpen(true);
+                  return;
+                }
+                setEditingJob(null);
+                setJobModalOpen(true);
+              })
+            }
+            onEditJob={(job) =>
+              protect(() => {
+                setEditingJob(job);
+                setJobModalOpen(true);
+              })
+            }
+            onDeleteJob={(id) => protect(() => handleDeleteJob(id))}
+            onToggleJob={(id, enabled) => protect(() => handleToggleJob(id, enabled))}
             onRunJob={handleRunJob}
-            onCancelJob={handleCancelJob}
+            onCancelJob={(id) => protect(() => handleCancelJob(id))}
             onOpenDestinations={() => setTab("destinations")}
           />
         )}
         {tab === "destinations" && (
-          <DestinationsView
-            destinations={state.destinations}
-            onSave={handleSaveDestination}
-            onDelete={handleDeleteDestination}
-          />
+          <LockedArea
+            locked={settingsLocked}
+            title="Destinations Are Locked"
+            subtitle="Enter your password to view or change backup destinations."
+            onUnlock={() => setUnlocked(true)}
+          >
+            <DestinationsView
+              destinations={state.destinations}
+              onSave={handleSaveDestination}
+              onDelete={handleDeleteDestination}
+            />
+          </LockedArea>
         )}
         {tab === "restore" && <RestoreView snapshots={state.snapshots} />}
         {tab === "logs" && <LogsView logs={state.logs} onClear={handleClearLogs} />}
-        {tab === "settings" &&
-          (isLocked && state.settings.appLockScope === "settings" ? (
-            <LockScreen
-              fullScreen={false}
-              title="Settings Are Locked"
-              subtitle="Enter your password to view or change Easy2Backup settings."
-              onUnlock={() => setUnlocked(true)}
-            />
-          ) : (
+        {tab === "settings" && (
+          <LockedArea
+            locked={settingsLocked}
+            title="Settings Are Locked"
+            subtitle="Enter your password to view or change Easy2Backup settings."
+            onUnlock={() => setUnlocked(true)}
+          >
             <SettingsView
               settings={state.settings}
               jobs={state.jobs}
@@ -331,16 +435,20 @@ export default function App() {
               onLockUpdated={refreshState}
               onInstallUpdate={handleInstallUpdate}
             />
-          ))}
+          </LockedArea>
+        )}
       </main>
 
       {jobModalOpen && (
-        <JobEditorModal
-          initialJob={editingJob}
-          destinations={state.destinations}
-          onClose={() => setJobModalOpen(false)}
-          onSave={handleSaveJob}
-        />
+        <div className={settingsLocked ? "hidden" : undefined}>
+          <JobEditorModal
+            key={editingJob?.id ?? "new"}
+            initialJob={editingJob}
+            destinations={state.destinations}
+            onClose={() => setJobModalOpen(false)}
+            onSave={handleSaveJob}
+          />
+        </div>
       )}
 
       {noDestModalOpen && (
@@ -383,11 +491,12 @@ export default function App() {
       {updateModalOpen && availableUpdate && (
         <UpdateModal
           update={availableUpdate}
-          installer={installer}
+          installer={{ ...installer, stopNow: () => protect(installer.stopNow) }}
           onSkip={handleSkipUpdate}
           onHide={() => setUpdateModalOpen(false)}
         />
       )}
     </div>
+    </>
   );
 }

@@ -46,9 +46,11 @@ export const api = {
   clearLogs: () => invoke<void>("clear_logs"),
   verifyAppLock: (password: string) =>
     invoke<boolean>("verify_app_lock", { password }),
+  quitApp: (password: string) => invoke<void>("quit_app", { password }),
   setAppLock: (params: {
     enabled: boolean;
     scope: "app" | "settings";
+    autoLockMinutes: number;
     password: string | null;
     currentPassword: string | null;
   }) => invoke<AppSettings>("set_app_lock", params),
@@ -98,6 +100,12 @@ export const api = {
 
   onStateChanged: (cb: () => void): Promise<UnlistenFn> =>
     listen("easy2backup://state-changed", () => cb()),
+
+  onQuitRequested: (cb: () => void): Promise<UnlistenFn> =>
+    listen("easy2backup://confirm-quit", () => cb()),
+
+  onAutoLock: (cb: () => void): Promise<UnlistenFn> =>
+    listen("easy2backup://auto-lock", () => cb()),
 
   onProgress: (cb: (event: BackupProgressEvent) => void): Promise<UnlistenFn> =>
     listen<BackupProgressEvent>("easy2backup://progress", (e) => cb(e.payload)),

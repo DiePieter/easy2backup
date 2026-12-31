@@ -3,6 +3,7 @@ use crate::destinations::{build_backend, cloud::detect_all_cloud_folders};
 use crate::email;
 use crate::engine::{apply_retention, restore_snapshot, run_backup_job};
 use crate::models::{
+    AUTO_LOCK_MINUTES,
     AppSettings, AppStateData, BackupJob, BackupProgressEvent, CloudDetectionResult,
     ConnectionTestResult, Destination, EmailSettings, RestoreRequest, RestoreResult, RunLog,
     RunStatus, UpdateCheckResult,
@@ -383,12 +384,27 @@ pub fn verify_app_lock(password: String) -> bool {
     secrets::verify_app_lock_password(&password)
 }
 
+/// Closes the app. With App Lock on, only the right password does.
+#[tauri::command]
+pub fn quit_app(
+    app: AppHandle,
+    runtime: State<'_, AppRuntime>,
+    password: String,
+) -> Result<(), String> {
+    if runtime.store.app_lock_enabled() && !secrets::verify_app_lock_password(&password) {
+        return Err("Incorrect password. Please try again.".to_string());
+    }
+    app.exit(0);
+    Ok(())
+}
+
 #[tauri::command]
 pub fn set_app_lock(
     app: AppHandle,
     runtime: State<'_, AppRuntime>,
     enabled: bool,
     scope: String,
+    auto_lock_minutes: u32,
     password: Option<String>,
     current_password: Option<String>,
 ) -> Result<AppSettings, String> {
@@ -400,6 +416,10 @@ pub fn set_app_lock(
         if !secrets::verify_app_lock_password(curr) {
             return Err("Current password is incorrect.".to_string());
         }
+    }
+
+    if !AUTO_LOCK_MINUTES.contains(&auto_lock_minutes) {
+        return Err("Choose one of the listed auto-lock times.".to_string());
     }
 
     let normalized_scope = if scope == "settings" {
@@ -425,6 +445,7 @@ pub fn set_app_lock(
     let updated = runtime.store.update(|state| {
         state.settings.app_lock_enabled = enabled;
         state.settings.app_lock_scope = normalized_scope;
+        state.settings.auto_lock_minutes = auto_lock_minutes;
         state.settings.clone()
     })?;
 
