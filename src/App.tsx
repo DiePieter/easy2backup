@@ -5,7 +5,6 @@ import {
   RotateCcw,
   ScrollText,
   Settings,
-  Shield,
   Lock,
   Download,
 } from "lucide-react";
@@ -227,9 +226,7 @@ export default function App() {
       {/* Sidebar */}
       <aside className="w-56 shrink-0 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col">
         <div className="flex items-center gap-2.5 px-5 py-5 border-b border-slate-100 dark:border-slate-800">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white shadow-sm">
-            <Shield className="h-4 w-4" />
-          </div>
+          <img src="/logo.svg" alt="" className="h-10 w-10 shrink-0" />
           <div>
             <p className="text-sm font-bold leading-tight tracking-tight">Easy2Backup</p>
             <p className="text-[10px] text-slate-400">v0.1.7 · Rust Engine</p>

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Lock, Shield, ArrowRight } from "lucide-react";
+import { Lock, ArrowRight } from "lucide-react";
 import { api } from "../lib/api";
 
 interface Props {
@@ -55,9 +55,13 @@ export function LockScreen({
         className="w-full max-w-sm rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-7 shadow-xl space-y-5"
       >
         <div className="flex flex-col items-center text-center gap-2">
-          <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-blue-600 text-white shadow-sm">
-            {fullScreen ? <Shield className="h-6 w-6" /> : <Lock className="h-6 w-6" />}
-          </div>
+          {fullScreen ? (
+            <img src="/logo.svg" alt="" className="h-16 w-16" />
+          ) : (
+            <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-blue-600 text-white shadow-sm">
+              <Lock className="h-6 w-6" />
+            </div>
+          )}
           <h1 className="text-lg font-semibold text-slate-900 dark:text-white mt-1">
             {title}
           </h1>

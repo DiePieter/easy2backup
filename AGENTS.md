@@ -98,7 +98,7 @@ npm run tauri build
 - **Suggested v1.0 hardening items**:
   1. Live end-to-end integration tests against real S3/R2/MinIO, SFTP, and OAuth cloud accounts.
   2. Dropbox chunked upload session support for files > 150 MB (currently streams via `/2/files/upload`).
-  3. Replace the placeholder generated PNG/ICO icon in `src-tauri/icons/` with a polished brand icon set.
+  3. ~~Replace the placeholder icon.~~ Done: the logo sources are `public/logo.svg` (e2b, 40 px and up) and `public/logo-small.svg` (just the 2, for 32 px and below, including the tray). Regenerate `src-tauri/icons/` from them if they change.
   4. Windows Authenticode code-signing for installers (removes SmartScreen warning).
   5. Optional fallback/warning UX for headless Linux environments without a Secret Service daemon.
   6. Extend `appLockScope === "settings"` gate if you also want to lock job/destination edits & deletions (currently it strictly locks the **Settings** tab).
