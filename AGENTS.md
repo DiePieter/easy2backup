@@ -5,11 +5,11 @@ This document gives any AI coding agent or contributor complete context on how *
 ## Quick Facts
 
 - **Repo**: `https://github.com/DiePieter/easy2backup` (branch `main`)
-- **Version**: `0.1.5`
+- **Version**: `0.1.6`
 - **Stack**: Rust + Tauri v2 backend (`src-tauri/`), React 19 + TypeScript + Vite + Tailwind CSS v4 frontend (`src/`)
 - **State file**: `%APPDATA%\Easy2Backup\state.json` (Windows) / OS config dir via `dirs::config_dir()`
 - **Package manager**: `npm` (not `pnpm`)
-- **Tests**: `24` Rust unit tests passing; frontend builds cleanly to `dist/` (~89 kB gzipped JS)
+- **Tests**: `29` Rust unit tests passing; frontend builds cleanly to `dist/` (~89 kB gzipped JS)
 
 ## Commands
 
@@ -77,6 +77,12 @@ npm run tauri build
    - Permissions enabled in `src-tauri/capabilities/default.json`: `updater:default`, `process:default`, `dialog:default`, `notification:default`, `opener:default`, `autostart:default`.
    - **Never** re-introduce a manual "Update Feed URL" input in Settings—users receive signed updates automatically from GitHub Releases.
 
+9. **Windows snapshots (VSS)**
+   - `shadow.rs` maps sources to snapshot paths; `shadow_windows.rs` holds the pipe client, installer and helper service. The **app must never run elevated**.
+   - The helper is a copy of the app's exe in `%ProgramFiles%\Easy2Backup Snapshot Helper`, run as the demand-start LocalSystem service `Easy2BackupSnapshot` (`--snapshot-service`). It only accepts `SNAPSHOT/1 <drive letter>` on a local named pipe; bump that version if the protocol changes. App updates do not update the installed helper.
+   - A snapshot lives as long as its pipe connection. If none can be made, the job copies live files and adds a warning.
+   - Live test (helper installed): `cargo test --manifest-path src-tauri/Cargo.toml -- --ignored live_snapshot`
+
 ## Current State & Known Cleanup / Future Work
 
 - **Unused legacy update check code**: `commands::check_for_updates` / `commands::check_updates_sync` and `AppSettings.update_manifest_url` still exist in Rust/models (and `parse_semver` has a unit test) even though the frontend now uses `@tauri-apps/plugin-updater`. Safe to remove or keep if a custom non-Tauri check is ever wanted.
@@ -88,4 +94,4 @@ npm run tauri build
   4. Windows Authenticode code-signing for installers (removes SmartScreen warning).
   5. Optional fallback/warning UX for headless Linux environments without a Secret Service daemon.
   6. Extend `appLockScope === "settings"` gate if you also want to lock job/destination edits & deletions (currently it strictly locks the **Settings** tab).
-  7. Optional Windows VSS support for backing up locked files (e.g., Outlook PSTs, open databases).
+  7. Remove the snapshot helper automatically when the app is uninstalled (currently Settings → Remove Helper).

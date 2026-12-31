@@ -615,6 +615,26 @@ pub async fn check_for_updates(
         .map_err(|e| format!("Update check panicked: {e}"))
 }
 
+#[tauri::command]
+pub fn snapshot_helper_installed() -> bool {
+    crate::shadow::is_installed()
+}
+
+/// Installs the snapshot helper. Windows asks the user for administrator approval.
+#[tauri::command]
+pub async fn install_snapshot_helper() -> Result<(), String> {
+    tokio::task::spawn_blocking(crate::shadow::request_install)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn remove_snapshot_helper() -> Result<(), String> {
+    tokio::task::spawn_blocking(crate::shadow::request_remove)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

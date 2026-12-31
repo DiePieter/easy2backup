@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { X, FolderPlus, Trash2 } from "lucide-react";
 import type {
   BackupJob,
@@ -47,9 +47,31 @@ export function JobEditorModal({ initialJob, destinations, onClose, onSave }: Pr
   const [verifyChecksums, setVerifyChecksums] = useState(
     initialJob?.verifyChecksums ?? true
   );
+  const [useShadowCopy, setUseShadowCopy] = useState(initialJob?.useShadowCopy ?? false);
+  // null while unknown, so the install prompt does not flash
+  const [helperInstalled, setHelperInstalled] = useState<boolean | null>(null);
+  const [installingHelper, setInstallingHelper] = useState(false);
+  const [helperError, setHelperError] = useState("");
   const [manualSource, setManualSource] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    api.snapshotHelperInstalled().then(setHelperInstalled, () => setHelperInstalled(null));
+  }, []);
+
+  const handleInstallHelper = async () => {
+    setInstallingHelper(true);
+    setHelperError("");
+    try {
+      await api.installSnapshotHelper();
+      setHelperInstalled(true);
+    } catch (err) {
+      setHelperError(String(err));
+    } finally {
+      setInstallingHelper(false);
+    }
+  };
 
   const handleAddFolder = async () => {
     try {
@@ -113,6 +135,7 @@ export function JobEditorModal({ initialJob, destinations, onClose, onSave }: Pr
         encrypt,
         encryptionPassword: encrypt && encryptionPassword.trim() ? encryptionPassword : null,
         verifyChecksums,
+        useShadowCopy,
         lastRunAt: initialJob?.lastRunAt ?? null,
         lastStatus: initialJob?.lastStatus ?? null,
         lastError: initialJob?.lastError ?? null,
@@ -369,6 +392,45 @@ export function JobEditorModal({ initialJob, destinations, onClose, onSave }: Pr
 
           {/* Security & Integrity */}
           <div className="space-y-3">
+            <label className="flex items-start gap-2 text-sm text-slate-700 dark:text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={useShadowCopy}
+                onChange={(e) => setUseShadowCopy(e.target.checked)}
+                className="mt-0.5 rounded accent-blue-600"
+              />
+              <span>
+                Copy files safely while they're in use (Windows snapshot)
+                <span className="block text-xs text-slate-500 dark:text-slate-400">
+                  Copies everything as it was at one moment. Recommended for Pastel and other
+                  databases. Works for folders on this PC, not network drives.
+                </span>
+              </span>
+            </label>
+
+            {useShadowCopy && helperInstalled === false && (
+              <div className="rounded-lg border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 text-xs text-amber-800 dark:text-amber-200 space-y-2">
+                <p>
+                  Snapshots need a small helper. Windows asks for administrator approval once.
+                  Until it's installed, files are copied the normal way and each backup shows a
+                  warning.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleInstallHelper}
+                  disabled={installingHelper}
+                  className="rounded-md bg-blue-600 px-3 py-1.5 font-medium text-white hover:bg-blue-700 disabled:opacity-50 cursor-pointer"
+                >
+                  {installingHelper ? "Installing..." : "Install Snapshot Helper"}
+                </button>
+                {helperError && (
+                  <p role="alert" className="text-red-700 dark:text-red-300">
+                    {helperError}
+                  </p>
+                )}
+              </div>
+            )}
+
             <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-300 cursor-pointer">
               <input
                 type="checkbox"

@@ -62,6 +62,9 @@ export const api = {
     }
   },
   relaunchApp: () => relaunch(),
+  snapshotHelperInstalled: () => invoke<boolean>("snapshot_helper_installed"),
+  installSnapshotHelper: () => invoke<void>("install_snapshot_helper"),
+  removeSnapshotHelper: () => invoke<void>("remove_snapshot_helper"),
 
   pickFolder: async (title = "Select Folder"): Promise<string | null> => {
     const selected = await open({ directory: true, multiple: false, title });

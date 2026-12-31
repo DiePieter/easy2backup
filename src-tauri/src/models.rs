@@ -103,6 +103,9 @@ pub struct BackupJob {
     /// Optional password for AES-256-GCM encryption (stored locally only if user opts in)
     pub encryption_password: Option<String>,
     pub verify_checksums: bool,
+    /// Copy from a temporary Windows snapshot so files in use are read consistently
+    #[serde(default)]
+    pub use_shadow_copy: bool,
     pub last_run_at: Option<DateTime<Utc>>,
     pub last_status: Option<RunStatus>,
     pub last_error: Option<String>,

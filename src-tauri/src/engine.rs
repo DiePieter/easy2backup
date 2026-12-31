@@ -5,6 +5,7 @@ use crate::models::{
     BackupJob, BackupMode, BackupProgressEvent, Destination, RestoreRequest,
     RestoreResult, RunLog, RunStatus, Snapshot, SnapshotFileEntry,
 };
+use crate::shadow::{self, Shadow, SourceView};
 use chrono::{Duration as ChronoDuration, Utc};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use std::collections::{HashMap, HashSet};
@@ -94,6 +95,10 @@ struct SourceFile {
 /// If the source itself is gone (e.g. a disconnected drive), the original error is
 /// more useful, so this returns false.
 fn vanished_during_backup(sf: &SourceFile) -> bool {
+    // Files cannot vanish from a snapshot; if one seems to, the snapshot itself was lost.
+    if shadow::is_shadow_path(&sf.full_path) {
+        return false;
+    }
     let root = Path::new(&sf.source_root);
     let source_reachable = if root == sf.full_path {
         root.parent().is_some_and(Path::exists)
@@ -110,17 +115,21 @@ fn vanished_warning(relative_path: &str) -> String {
     )
 }
 
-fn collect_source_files(sources: &[String], exclusions: &GlobSet) -> (Vec<SourceFile>, Vec<String>) {
+fn collect_source_files(
+    sources: &[String],
+    exclusions: &GlobSet,
+    view: &SourceView,
+) -> (Vec<SourceFile>, Vec<String>) {
     let mut files = Vec::new();
     let mut warnings = Vec::new();
 
     for (idx, src_str) in sources.iter().enumerate() {
-        let src_path = PathBuf::from(src_str);
+        let src_path = view.resolve(src_str);
         if !src_path.exists() {
             warnings.push(format!("Source path does not exist: {src_str}"));
             continue;
         }
-        let bucket = source_bucket_name(&src_path, idx);
+        let bucket = source_bucket_name(Path::new(src_str), idx);
 
         if src_path.is_file() {
             let name = src_path
@@ -231,7 +240,31 @@ pub fn run_backup_job<F>(
     default_exclusions: &[String],
     previous_snapshot: Option<&Snapshot>,
     cancel_flag: &AtomicBool,
+    on_progress: F,
+) -> (RunLog, Option<Snapshot>)
+where
+    F: FnMut(BackupProgressEvent),
+{
+    run_backup_job_with(
+        job,
+        destination,
+        default_exclusions,
+        previous_snapshot,
+        cancel_flag,
+        on_progress,
+        shadow::acquire,
+    )
+}
+
+/// `acquire_shadow` makes a Windows snapshot of a drive; tests substitute their own.
+fn run_backup_job_with<F>(
+    job: &BackupJob,
+    destination: &Destination,
+    default_exclusions: &[String],
+    previous_snapshot: Option<&Snapshot>,
+    cancel_flag: &AtomicBool,
     mut on_progress: F,
+    acquire_shadow: impl Fn(char) -> Result<Shadow, String>,
 ) -> (RunLog, Option<Snapshot>)
 where
     F: FnMut(BackupProgressEvent),
@@ -281,7 +314,14 @@ where
         percent: 0.0,
     });
 
-    let (source_files, mut warnings) = collect_source_files(&job.sources, &exclusion_set);
+    // `view` holds any Windows snapshots; they are released when this function returns.
+    let (view, mut warnings) = if job.use_shadow_copy {
+        SourceView::open(&job.sources, acquire_shadow)
+    } else {
+        Default::default()
+    };
+    let (source_files, scan_warnings) = collect_source_files(&job.sources, &exclusion_set, &view);
+    warnings.extend(scan_warnings);
     let total_files = source_files.len();
 
     let sanitized_job = sanitize_folder_name(&job.name);
@@ -929,6 +969,7 @@ mod tests {
             encrypt: true,
             encryption_password: Some("pass123".into()),
             verify_checksums: true,
+            use_shadow_copy: false,
             last_run_at: None,
             last_status: None,
             last_error: None,
@@ -972,14 +1013,8 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
-    /// Backs up a.txt and b.txt, calling `interfere` when the backup reaches b.txt.
-    fn run_with_interference(verify_checksums: bool, interfere: impl Fn(&Path)) -> RunLog {
-        let base = std::env::temp_dir().join(format!("e2b_test_{}", Uuid::new_v4()));
-        let src = base.join("src");
-        fs::create_dir_all(&src).unwrap();
-        fs::write(src.join("a.txt"), b"a").unwrap();
-        fs::write(src.join("b.txt"), b"b").unwrap();
-
+    /// A local job with one source folder and SHA-256 verification.
+    fn local_job(base: &Path, src: &Path) -> (BackupJob, Destination) {
         let dest = Destination {
             id: "d1".into(),
             name: "Local".into(),
@@ -1000,13 +1035,109 @@ mod tests {
             exclusions: vec![],
             encrypt: false,
             encryption_password: None,
-            verify_checksums,
+            verify_checksums: true,
+            use_shadow_copy: false,
             last_run_at: None,
             last_status: None,
             last_error: None,
             next_run_at: None,
             created_at: Utc::now(),
         };
+        (job, dest)
+    }
+
+    #[test]
+    fn copies_directly_with_a_warning_when_no_snapshot_can_be_made() {
+        let base = std::env::temp_dir().join(format!("e2b_test_{}", Uuid::new_v4()));
+        let src = base.join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("a.txt"), b"a").unwrap();
+        let (mut job, dest) = local_job(&base, &src);
+        let run = |job: &BackupJob| {
+            let cancel = AtomicBool::new(false);
+            run_backup_job_with(job, &dest, &[], None, &cancel, |_| {}, |_| {
+                Err("helper missing".to_string())
+            })
+            .0
+        };
+
+        job.use_shadow_copy = true;
+        let log = run(&job);
+        assert_eq!((log.files_copied, log.status), (1, RunStatus::Warning));
+        assert_eq!(log.details.len(), 1);
+        assert!(log.details[0].contains("helper missing"), "{:?}", log.details);
+
+        // Switched off, the job must not ask for a snapshot at all.
+        job.use_shadow_copy = false;
+        assert_eq!(run(&job).status, RunStatus::Success);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// Needs the real helper: install it from the app, then run with `--ignored`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "needs the installed snapshot helper"]
+    fn live_snapshot_copies_locked_and_deleted_files() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let base = std::env::temp_dir().join(format!("e2b_test_{}", Uuid::new_v4()));
+        let src = base.join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("a_locked.dat"), b"locked").unwrap();
+        fs::write(src.join("b_deleted.dat"), b"deleted").unwrap();
+        let _lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(src.join("a_locked.dat"))
+            .unwrap();
+
+        let (mut job, dest) = local_job(&base, &src);
+        job.use_shadow_copy = true;
+        let device = std::cell::RefCell::new(PathBuf::new());
+        let (log, snap) = run_backup_job_with(
+            &job,
+            &dest,
+            &[],
+            None,
+            &AtomicBool::new(false),
+            |p| {
+                if p.phase == "copying" {
+                    let _ = fs::remove_file(src.join("b_deleted.dat"));
+                }
+            },
+            |drive| {
+                let shadow = shadow::acquire(drive)?;
+                *device.borrow_mut() = shadow.root();
+                Ok(shadow)
+            },
+        );
+        assert_eq!(log.details, Vec::<String>::new());
+        assert_eq!((log.files_copied, log.status), (2, RunStatus::Success));
+        let stored = base.join("dst/Easy2Backup/TestJob/current/00_src");
+        assert_eq!(fs::read(stored.join("a_locked.dat")).unwrap(), b"locked");
+        assert_eq!(fs::read(stored.join("b_deleted.dat")).unwrap(), b"deleted");
+        // The live path is recorded, so restores and incremental runs are unaffected.
+        assert_eq!(snap.unwrap().entries[0].source_root, job.sources[0]);
+
+        // The helper removes the snapshot once the backup lets go of it.
+        let gone = (0..60).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            !device.borrow().exists()
+        });
+        assert!(gone, "the snapshot was not removed");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// Backs up a.txt and b.txt, calling `interfere` when the backup reaches b.txt.
+    fn run_with_interference(verify_checksums: bool, interfere: impl Fn(&Path)) -> RunLog {
+        let base = std::env::temp_dir().join(format!("e2b_test_{}", Uuid::new_v4()));
+        let src = base.join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("a.txt"), b"a").unwrap();
+        fs::write(src.join("b.txt"), b"b").unwrap();
+
+        let (mut job, dest) = local_job(&base, &src);
+        job.verify_checksums = verify_checksums;
 
         let (log, _) = run_backup_job(&job, &dest, &[], None, &AtomicBool::new(false), |p| {
             if p.phase == "copying" && p.current_file == "b.txt" {

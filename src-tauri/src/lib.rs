@@ -7,6 +7,7 @@ pub mod hasher;
 pub mod models;
 pub mod scheduler;
 pub mod secrets;
+pub mod shadow;
 pub mod storage;
 
 use commands::{execute_job_internal, AppRuntime};
@@ -184,6 +185,9 @@ pub fn run() {
             commands::save_smtp_password,
             commands::send_test_email,
             commands::check_for_updates,
+            commands::snapshot_helper_installed,
+            commands::install_snapshot_helper,
+            commands::remove_snapshot_helper,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Easy2Backup");

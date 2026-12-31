@@ -212,7 +212,7 @@ export default function App() {
           </div>
           <div>
             <p className="text-sm font-bold leading-tight tracking-tight">Easy2Backup</p>
-            <p className="text-[10px] text-slate-400">v0.1.5 · Rust Engine</p>
+            <p className="text-[10px] text-slate-400">v0.1.6 · Rust Engine</p>
           </div>
         </div>
 

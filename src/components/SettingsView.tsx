@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { Save, CheckCircle2, Lock, RefreshCw, Download, Mail, Send } from "lucide-react";
+import { Save, Camera, CheckCircle2, Lock, RefreshCw, Download, Mail, Send } from "lucide-react";
 import type { AppSettings, BackupJob, EmailSettings } from "../types/backup";
 import { api } from "../lib/api";
 import type { Update } from "@tauri-apps/plugin-updater";
@@ -60,6 +60,28 @@ export function SettingsView({ settings, jobs, onSave, onLockUpdated }: Props) {
   );
   const [savingLock, setSavingLock] = useState(false);
 
+  // Snapshot helper state (null while unknown or unavailable)
+  const [helperInstalled, setHelperInstalled] = useState<boolean | null>(null);
+  const [helperBusy, setHelperBusy] = useState(false);
+  const [helperError, setHelperError] = useState("");
+
+  useEffect(() => {
+    api.snapshotHelperInstalled().then(setHelperInstalled, () => setHelperInstalled(null));
+  }, []);
+
+  const handleToggleHelper = async () => {
+    setHelperBusy(true);
+    setHelperError("");
+    try {
+      await (helperInstalled ? api.removeSnapshotHelper() : api.installSnapshotHelper());
+      setHelperInstalled(!helperInstalled);
+    } catch (e) {
+      setHelperError(String(e));
+    } finally {
+      setHelperBusy(false);
+    }
+  };
+
   // Updates state
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
@@ -76,7 +98,7 @@ export function SettingsView({ settings, jobs, onSave, onLockUpdated }: Props) {
         setPendingUpdate(update);
         setUpdateMessage(`Update available: v${update.version}`);
       } else {
-        setUpdateMessage("You are on the latest version (v0.1.5).");
+        setUpdateMessage("You are on the latest version (v0.1.6).");
       }
     } catch (e) {
       setUpdateMessage(`Update check failed: ${String(e)}`);
@@ -689,6 +711,45 @@ export function SettingsView({ settings, jobs, onSave, onLockUpdated }: Props) {
         </div>
       </div>
 
+      {/* Windows Snapshot Helper */}
+      {helperInstalled !== null && (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4 shadow-xs">
+          <div className="flex items-center gap-2">
+            <Camera className="h-4 w-4 text-blue-600" />
+            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+              Windows Snapshot Helper
+            </h2>
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {helperInstalled
+              ? "Installed. Backups with snapshots switched on can copy files that are in use. Remove it before uninstalling Easy2Backup."
+              : "Not installed. It lets backups copy files that are in use, such as Pastel data. Switch snapshots on in each backup job."}
+          </p>
+          {helperError && (
+            <p
+              role="alert"
+              className="text-xs rounded-md px-3 py-2 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300"
+            >
+              {helperError}
+            </p>
+          )}
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={handleToggleHelper}
+              disabled={helperBusy}
+              className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+            >
+              {helperBusy
+                ? "Waiting for Windows..."
+                : helperInstalled
+                  ? "Remove Helper"
+                  : "Install Helper"}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Software Updates */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4 shadow-xs">
         <div className="flex items-center justify-between gap-2">
@@ -699,7 +760,7 @@ export function SettingsView({ settings, jobs, onSave, onLockUpdated }: Props) {
             </h2>
           </div>
           <span className="rounded-full bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 text-xs font-medium text-slate-600 dark:text-slate-300">
-            v0.1.5
+            v0.1.6
           </span>
         </div>
 

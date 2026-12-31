@@ -15,6 +15,7 @@ Repository: https://github.com/DiePieter/easy2backup
   - **S3-Compatible Cloud Storage** (AWS S3, Cloudflare R2, Backblaze B2, MinIO, Wasabi) via pure-Rust AWS SigV4 + streaming/multipart uploads (8 MB chunks above 16 MB)
   - **SFTP / SSH Servers** via system OpenSSH (`ssh`) streaming with optional private key (`identityFile`)
   - **Google Drive, OneDrive & Dropbox** — auto-detects local synced folders *or* connects directly via OAuth REST APIs (with inline setup guides, required scopes, clickable portal links, and streaming/resumable uploads)
+- **Files in use (Windows)**: optional per-job Windows snapshot (VSS) copies open files, such as Pastel databases, as they were at one moment. Needs a small helper service, installed once with administrator approval.
 - **Scheduling & Reliability**
   - Manual, Interval, Daily, and Weekly schedules
   - **Run-on-missed-schedule** catch-up after sleep/shutdown

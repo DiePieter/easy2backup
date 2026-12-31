@@ -46,6 +46,7 @@ export interface BackupJob {
   encrypt: boolean;
   encryptionPassword: string | null;
   verifyChecksums: boolean;
+  useShadowCopy: boolean;
   lastRunAt: string | null;
   lastStatus: RunStatus | null;
   lastError: string | null;
