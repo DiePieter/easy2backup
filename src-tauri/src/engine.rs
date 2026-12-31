@@ -90,6 +90,26 @@ struct SourceFile {
     mtime: i64,
 }
 
+/// True when a listed file has since disappeared while its source is still reachable.
+/// If the source itself is gone (e.g. a disconnected drive), the original error is
+/// more useful, so this returns false.
+fn vanished_during_backup(sf: &SourceFile) -> bool {
+    let root = Path::new(&sf.source_root);
+    let source_reachable = if root == sf.full_path {
+        root.parent().is_some_and(Path::exists)
+    } else {
+        root.exists()
+    };
+    source_reachable && matches!(sf.full_path.try_exists(), Ok(false))
+}
+
+fn vanished_warning(relative_path: &str) -> String {
+    format!(
+        "Not backed up: {relative_path} was no longer there when the backup reached it. \
+         It may have been a temporary file, or it was moved, renamed or deleted."
+    )
+}
+
 fn collect_source_files(sources: &[String], exclusions: &GlobSet) -> (Vec<SourceFile>, Vec<String>) {
     let mut files = Vec::new();
     let mut warnings = Vec::new();
@@ -423,6 +443,10 @@ where
         let checksum_src = if job.verify_checksums {
             match sha256_file(&sf.full_path) {
                 Ok(h) => Some(h),
+                Err(_) if vanished_during_backup(sf) => {
+                    warnings.push(vanished_warning(&sf.relative_path));
+                    continue;
+                }
                 Err(e) => {
                     warnings.push(format!("Failed to hash source file {}: {e}", sf.relative_path));
                     None
@@ -498,6 +522,9 @@ where
                     sha256: verified_checksum,
                     encrypted: job.encrypt,
                 });
+            }
+            Err(_) if vanished_during_backup(sf) => {
+                warnings.push(vanished_warning(&sf.relative_path));
             }
             Err(e) => {
                 // Links can carry temporary access tokens, and warnings end up in logs and emails.
@@ -943,5 +970,72 @@ mod tests {
         assert!(log_cancel.message.contains("cancelled"));
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    /// Backs up a.txt and b.txt, calling `interfere` when the backup reaches b.txt.
+    fn run_with_interference(verify_checksums: bool, interfere: impl Fn(&Path)) -> RunLog {
+        let base = std::env::temp_dir().join(format!("e2b_test_{}", Uuid::new_v4()));
+        let src = base.join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("a.txt"), b"a").unwrap();
+        fs::write(src.join("b.txt"), b"b").unwrap();
+
+        let dest = Destination {
+            id: "d1".into(),
+            name: "Local".into(),
+            kind: DestinationType::Local,
+            path: base.join("dst").to_string_lossy().into(),
+            config: HashMap::new(),
+            created_at: Utc::now(),
+        };
+        let job = BackupJob {
+            id: "j1".into(),
+            name: "TestJob".into(),
+            enabled: true,
+            sources: vec![src.to_string_lossy().into()],
+            destination_id: "d1".into(),
+            mode: BackupMode::Incremental,
+            schedule: Schedule::default(),
+            retention: RetentionPolicy::default(),
+            exclusions: vec![],
+            encrypt: false,
+            encryption_password: None,
+            verify_checksums,
+            last_run_at: None,
+            last_status: None,
+            last_error: None,
+            next_run_at: None,
+            created_at: Utc::now(),
+        };
+
+        let (log, _) = run_backup_job(&job, &dest, &[], None, &AtomicBool::new(false), |p| {
+            if p.phase == "copying" && p.current_file == "b.txt" {
+                interfere(&src);
+            }
+        });
+        let _ = fs::remove_dir_all(&base);
+        log
+    }
+
+    #[test]
+    fn file_that_disappears_gives_one_plain_warning() {
+        for verify_checksums in [true, false] {
+            let log = run_with_interference(verify_checksums, |src| {
+                fs::remove_file(src.join("b.txt")).unwrap();
+            });
+            assert_eq!(log.status, RunStatus::Warning);
+            assert_eq!(log.details, [vanished_warning("b.txt")]);
+            assert!(!log.details[0].contains("os error"));
+        }
+    }
+
+    #[test]
+    fn lost_source_folder_keeps_the_original_errors() {
+        let log = run_with_interference(true, |src| {
+            fs::remove_dir_all(src).unwrap();
+        });
+        assert_eq!(log.status, RunStatus::Warning);
+        assert_eq!(log.details.len(), 2);
+        assert!(log.details.iter().all(|d| d.contains("os error")), "{:?}", log.details);
     }
 }

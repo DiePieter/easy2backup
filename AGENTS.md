@@ -5,11 +5,11 @@ This document gives any AI coding agent or contributor complete context on how *
 ## Quick Facts
 
 - **Repo**: `https://github.com/DiePieter/easy2backup` (branch `main`)
-- **Version**: `0.1.4`
+- **Version**: `0.1.5`
 - **Stack**: Rust + Tauri v2 backend (`src-tauri/`), React 19 + TypeScript + Vite + Tailwind CSS v4 frontend (`src/`)
 - **State file**: `%APPDATA%\Easy2Backup\state.json` (Windows) / OS config dir via `dirs::config_dir()`
 - **Package manager**: `npm` (not `pnpm`)
-- **Tests**: `22` Rust unit tests passing; frontend builds cleanly to `dist/` (~89 kB gzipped JS)
+- **Tests**: `24` Rust unit tests passing; frontend builds cleanly to `dist/` (~89 kB gzipped JS)
 
 ## Commands
 
