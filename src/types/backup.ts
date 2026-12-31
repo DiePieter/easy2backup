@@ -54,6 +54,11 @@ export interface BackupJob {
   createdAt: string;
 }
 
+export interface RunningWork {
+  label: string;
+  stoppable: boolean;
+}
+
 export interface SnapshotFileEntry {
   sourceRoot: string;
   relativePath: string;

@@ -17,6 +17,7 @@ import type {
   RestoreRequest,
   RestoreResult,
   RunLog,
+  RunningWork,
   UpdateCheckResult,
 } from "../types/backup";
 
@@ -34,6 +35,10 @@ export const api = {
     invoke<void>("toggle_job", { id, enabled }),
   runJobNow: (id: string) => invoke<RunLog>("run_job_now", { id }),
   cancelJob: (id: string) => invoke<boolean>("cancel_job", { id }),
+  runningWork: () => invoke<RunningWork[]>("running_work"),
+  cancelAllBackups: () => invoke<void>("cancel_all_backups"),
+  beginUpdate: () => invoke<boolean>("begin_update"),
+  endUpdate: () => invoke<void>("end_update"),
   restoreFromSnapshot: (request: RestoreRequest) =>
     invoke<RestoreResult>("restore_from_snapshot", { request }),
   saveSettings: (settings: AppSettings) =>

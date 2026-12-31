@@ -1,3 +1,4 @@
+use crate::activity::{Activity, RunningWork};
 use crate::destinations::{build_backend, cloud::detect_all_cloud_folders};
 use crate::email;
 use crate::engine::{apply_retention, restore_snapshot, run_backup_job};
@@ -10,18 +11,13 @@ use crate::scheduler::compute_next_run;
 use crate::secrets;
 use crate::storage::StateStore;
 use chrono::Utc;
-use std::collections::HashMap;
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
-};
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_notification::NotificationExt;
 use uuid::Uuid;
 
 pub struct AppRuntime {
     pub store: StateStore,
-    pub active_jobs: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    pub activity: Activity,
 }
 
 fn send_toast(app: &AppHandle, show: bool, title: &str, body: &str) {
@@ -39,46 +35,35 @@ fn send_toast(app: &AppHandle, show: bool, title: &str, body: &str) {
 pub async fn execute_job_internal(
     app: AppHandle,
     store: StateStore,
-    active_jobs: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    activity: Activity,
     job_id: String,
 ) -> Result<RunLog, String> {
-    let cancel_flag = Arc::new(AtomicBool::new(false));
-    {
-        let mut active = active_jobs
-            .lock()
-            .map_err(|_| "Active jobs lock poisoned".to_string())?;
-        if active.contains_key(&job_id) {
-            return Err("This backup job is already running.".to_string());
-        }
-        active.insert(job_id.clone(), cancel_flag.clone());
-    }
+    let job_name = store
+        .read()
+        .jobs
+        .into_iter()
+        .find(|j| j.id == job_id)
+        .map(|j| j.name)
+        .ok_or_else(|| "Backup job not found.".to_string())?;
+    // Held until this function returns; read the state only once it is held.
+    let guard = activity.start_backup(&job_id, &job_name)?;
+    let cancel_flag = guard.cancel.clone();
 
     let snapshot_state = store.read();
-    let mut job = match snapshot_state.jobs.iter().find(|j| j.id == job_id).cloned() {
-        Some(j) => j,
-        None => {
-            if let Ok(mut active) = active_jobs.lock() {
-                active.remove(&job_id);
-            }
-            return Err("Backup job not found.".to_string());
-        }
-    };
+    let mut job = snapshot_state
+        .jobs
+        .iter()
+        .find(|j| j.id == job_id)
+        .cloned()
+        .ok_or_else(|| "Backup job not found.".to_string())?;
     secrets::hydrate_job(&mut job);
 
-    let mut destination = match snapshot_state
+    let mut destination = snapshot_state
         .destinations
         .iter()
         .find(|d| d.id == job.destination_id)
         .cloned()
-    {
-        Some(d) => d,
-        None => {
-            if let Ok(mut active) = active_jobs.lock() {
-                active.remove(&job_id);
-            }
-            return Err("Destination not found for this job.".to_string());
-        }
-    };
+        .ok_or_else(|| "Destination not found for this job.".to_string())?;
     secrets::hydrate_destination(&mut destination);
 
     let previous_snapshot = snapshot_state
@@ -96,6 +81,7 @@ pub async fn execute_job_internal(
     let _ = store.update(|state| {
         if let Some(j) = state.jobs.iter_mut().find(|j| j.id == job_id) {
             j.last_status = Some(RunStatus::Running);
+            j.last_run_at = Some(Utc::now());
         }
     });
     let _ = app.emit("easy2backup://state-changed", ());
@@ -147,10 +133,6 @@ pub async fn execute_job_internal(
         }
     });
 
-    if let Ok(mut active) = active_jobs.lock() {
-        active.remove(&job_id);
-    }
-
     let toast_title = match log.status {
         RunStatus::Success => format!("Easy2Backup: {} completed", job.name),
         RunStatus::Warning => format!("Easy2Backup: {} finished with warnings", job.name),
@@ -164,11 +146,14 @@ pub async fn execute_job_internal(
         let smtp_password = secrets::get_smtp_password();
         let (subject, body) = email::build_backup_email_content(&log);
         let email_cfg = email_settings.clone();
+        let email_guard = activity.start_email(&job.name).ok();
         tokio::task::spawn_blocking(move || {
+            let _email_guard = email_guard;
             let _ = email::send_email_sync(&email_cfg, smtp_password.as_deref(), &subject, &body);
         });
     }
 
+    drop(guard);
     let _ = app.emit("easy2backup://state-changed", ());
 
     Ok(log)
@@ -306,7 +291,7 @@ pub async fn run_job_now(
     execute_job_internal(
         app,
         runtime.store.clone(),
-        runtime.active_jobs.clone(),
+        runtime.activity.clone(),
         id,
     )
     .await
@@ -314,16 +299,29 @@ pub async fn run_job_now(
 
 #[tauri::command]
 pub fn cancel_job(runtime: State<'_, AppRuntime>, id: String) -> Result<bool, String> {
-    let active = runtime
-        .active_jobs
-        .lock()
-        .map_err(|_| "Active jobs lock poisoned".to_string())?;
-    if let Some(flag) = active.get(&id) {
-        flag.store(true, Ordering::SeqCst);
-        Ok(true)
-    } else {
-        Ok(false)
-    }
+    Ok(runtime.activity.cancel(&id))
+}
+
+/// Backups, restores and email reports that an update would cut off.
+#[tauri::command]
+pub fn running_work(runtime: State<'_, AppRuntime>) -> Vec<RunningWork> {
+    runtime.activity.running()
+}
+
+#[tauri::command]
+pub fn cancel_all_backups(runtime: State<'_, AppRuntime>) {
+    runtime.activity.cancel_all();
+}
+
+/// Returns true, and holds back new backups, if nothing is running.
+#[tauri::command]
+pub fn begin_update(runtime: State<'_, AppRuntime>) -> bool {
+    runtime.activity.begin_update()
+}
+
+#[tauri::command]
+pub fn end_update(runtime: State<'_, AppRuntime>) {
+    runtime.activity.end_update();
 }
 
 #[tauri::command]
@@ -338,6 +336,7 @@ pub async fn restore_from_snapshot(
         .find(|s| s.id == request.snapshot_id)
         .cloned()
         .ok_or_else(|| "Snapshot not found.".to_string())?;
+    let _guard = runtime.activity.start_restore(&snapshot.job_name)?;
 
     let mut destination = state
         .jobs

@@ -9,6 +9,7 @@ interface Props {
   jobs: BackupJob[];
   onSave: (settings: AppSettings) => Promise<void>;
   onLockUpdated: () => Promise<void>;
+  onInstallUpdate: (update: Update) => void;
 }
 
 const DEFAULT_EMAIL: EmailSettings = {
@@ -27,7 +28,13 @@ const DEFAULT_EMAIL: EmailSettings = {
   selectedJobIds: [],
 };
 
-export function SettingsView({ settings, jobs, onSave, onLockUpdated }: Props) {
+export function SettingsView({
+  settings,
+  jobs,
+  onSave,
+  onLockUpdated,
+  onInstallUpdate,
+}: Props) {
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [exclusionsText, setExclusionsText] = useState(
     settings.defaultExclusions.join("\n")
@@ -84,7 +91,6 @@ export function SettingsView({ settings, jobs, onSave, onLockUpdated }: Props) {
 
   // Updates state
   const [checkingUpdates, setCheckingUpdates] = useState(false);
-  const [installingUpdate, setInstallingUpdate] = useState(false);
   const [pendingUpdate, setPendingUpdate] = useState<Update | null>(null);
   const [updateMessage, setUpdateMessage] = useState<string | null>(null);
 
@@ -98,24 +104,12 @@ export function SettingsView({ settings, jobs, onSave, onLockUpdated }: Props) {
         setPendingUpdate(update);
         setUpdateMessage(`Update available: v${update.version}`);
       } else {
-        setUpdateMessage("You are on the latest version (v0.1.6).");
+        setUpdateMessage("You are on the latest version (v0.1.7).");
       }
     } catch (e) {
       setUpdateMessage(`Update check failed: ${String(e)}`);
     } finally {
       setCheckingUpdates(false);
-    }
-  };
-
-  const handleInstallUpdate = async () => {
-    if (!pendingUpdate) return;
-    setInstallingUpdate(true);
-    try {
-      await pendingUpdate.downloadAndInstall();
-      await api.relaunchApp();
-    } catch (e) {
-      setUpdateMessage(`Failed to install update: ${String(e)}`);
-      setInstallingUpdate(false);
     }
   };
 
@@ -760,7 +754,7 @@ export function SettingsView({ settings, jobs, onSave, onLockUpdated }: Props) {
             </h2>
           </div>
           <span className="rounded-full bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 text-xs font-medium text-slate-600 dark:text-slate-300">
-            v0.1.6
+            v0.1.7
           </span>
         </div>
 
@@ -788,14 +782,11 @@ export function SettingsView({ settings, jobs, onSave, onLockUpdated }: Props) {
             {pendingUpdate && (
               <button
                 type="button"
-                onClick={handleInstallUpdate}
-                disabled={installingUpdate}
+                onClick={() => onInstallUpdate(pendingUpdate)}
                 className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50 cursor-pointer"
               >
                 <Download className="h-3.5 w-3.5" />
-                {installingUpdate
-                  ? "Downloading & Installing..."
-                  : `Download & Install v${pendingUpdate.version}`}
+                {`Download & Install v${pendingUpdate.version}`}
               </button>
             )}
           </div>
@@ -805,7 +796,7 @@ export function SettingsView({ settings, jobs, onSave, onLockUpdated }: Props) {
           <button
             type="button"
             onClick={handleCheckUpdates}
-            disabled={checkingUpdates || installingUpdate}
+            disabled={checkingUpdates}
             className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
           >
             <RefreshCw className={`h-4 w-4 ${checkingUpdates ? "animate-spin" : ""}`} />

@@ -1,3 +1,4 @@
+pub mod activity;
 pub mod commands;
 pub mod crypto;
 pub mod destinations;
@@ -10,12 +11,11 @@ pub mod secrets;
 pub mod shadow;
 pub mod storage;
 
+use activity::Activity;
 use commands::{execute_job_internal, AppRuntime};
 use scheduler::{compute_next_run, is_job_due};
 use storage::StateStore;
 use chrono::Utc;
-use std::collections::HashMap;
-use std::sync::{atomic::AtomicBool, Arc, Mutex};
 use std::time::Duration;
 use tauri::{
     menu::{Menu, MenuItem},
@@ -24,30 +24,51 @@ use tauri::{
 };
 use tauri_plugin_autostart::MacosLauncher;
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
-    let store = StateStore::load_default();
-    let active_jobs = Arc::new(Mutex::new(HashMap::<String, Arc<AtomicBool>>::new()));
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
 
+/// Repairs saved state at startup. Call it only once this is known to be the only
+/// open copy, because it treats jobs still marked as running as interrupted.
+fn prepare_state(store: &StateStore) {
     // Migrate any legacy plaintext secrets in state.json into the OS keyring
-    secrets::migrate_plaintext_secrets(&store);
+    secrets::migrate_plaintext_secrets(store);
 
-    // Ensure enabled scheduled jobs have a valid next_run_at on startup
     let _ = store.update(|state| {
         let now = Utc::now();
+        activity::record_interrupted_backups(state, now);
+        // Ensure enabled scheduled jobs have a valid next_run_at
         for job in &mut state.jobs {
             if job.enabled && job.next_run_at.is_none() {
                 job.next_run_at = compute_next_run(&job.schedule, now);
             }
         }
     });
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let store = StateStore::load_default();
+    let activity = Activity::default();
 
     let scheduler_store = store.clone();
-    let scheduler_active = active_jobs.clone();
+    let scheduler_activity = activity.clone();
     let tray_store = store.clone();
     let update_store = store.clone();
+    let setup_store = store.clone();
 
     tauri::Builder::default()
+        // Must stay the first plugin: a second copy exits here, before it can touch
+        // anything, and the copy that is already open comes to the front instead.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if !args.iter().any(|a| a == "--minimized") {
+                show_main_window(app);
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
@@ -59,9 +80,11 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .manage(AppRuntime {
             store,
-            active_jobs,
+            activity,
         })
         .setup(move |app| {
+            prepare_state(&setup_store);
+
             let app_handle = app.handle().clone();
             let update_app = app_handle.clone();
 
@@ -79,13 +102,7 @@ pub fn run() {
                 .show_menu_on_left_click(false)
                 .tooltip("Easy2Backup — Backup Scheduler")
                 .on_menu_event(|app, event| match event.id.as_ref() {
-                    "show" => {
-                        if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.unminimize();
-                            let _ = win.show();
-                            let _ = win.set_focus();
-                        }
-                    }
+                    "show" => show_main_window(app),
                     "quit" => {
                         app.exit(0);
                     }
@@ -98,12 +115,7 @@ pub fn run() {
                         ..
                     } = event
                     {
-                        let app = tray.app_handle();
-                        if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.unminimize();
-                            let _ = win.show();
-                            let _ = win.set_focus();
-                        }
+                        show_main_window(tray.app_handle());
                     }
                 })
                 .build(app)?;
@@ -130,9 +142,9 @@ pub fn run() {
                     for job_id in due_ids {
                         let app_clone = app_handle.clone();
                         let store_clone = scheduler_store.clone();
-                        let active_clone = scheduler_active.clone();
+                        let activity_clone = scheduler_activity.clone();
                         tauri::async_runtime::spawn(async move {
-                            let _ = execute_job_internal(app_clone, store_clone, active_clone, job_id).await;
+                            let _ = execute_job_internal(app_clone, store_clone, activity_clone, job_id).await;
                         });
                     }
 
@@ -177,6 +189,10 @@ pub fn run() {
             commands::toggle_job,
             commands::run_job_now,
             commands::cancel_job,
+            commands::running_work,
+            commands::cancel_all_backups,
+            commands::begin_update,
+            commands::end_update,
             commands::restore_from_snapshot,
             commands::save_settings,
             commands::clear_logs,

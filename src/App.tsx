@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import {
   LayoutDashboard,
   HardDrive,
@@ -18,12 +18,14 @@ import type {
   Destination,
 } from "./types/backup";
 import { api } from "./lib/api";
+import { useUpdateInstaller } from "./lib/useUpdateInstaller";
 import { Dashboard } from "./components/Dashboard";
 import { DestinationsView } from "./components/DestinationsView";
 import { RestoreView } from "./components/RestoreView";
 import { LogsView } from "./components/LogsView";
 import { SettingsView } from "./components/SettingsView";
 import { JobEditorModal } from "./components/JobEditorModal";
+import { UpdateModal } from "./components/UpdateModal";
 import { LockScreen } from "./components/LockScreen";
 
 type NavTab = "dashboard" | "destinations" | "restore" | "logs" | "settings";
@@ -73,8 +75,9 @@ export default function App() {
   const [unlocked, setUnlocked] = useState(false);
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
-  const [updateError, setUpdateError] = useState<string | null>(null);
-  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const installer = useUpdateInstaller();
+  const updatePhaseRef = useRef(installer.phase);
+  updatePhaseRef.current = installer.phase;
 
   const refreshState = useCallback(async () => {
     try {
@@ -119,9 +122,10 @@ export default function App() {
     if (!state.settings.autoCheckUpdates) return;
     const timer = setTimeout(() => {
       api.checkForUpdates().then((u) => {
+        // Leave an update that is already waiting or installing alone.
+        if (updatePhaseRef.current !== "idle") return;
         if (u && u.version !== state.settings.skippedUpdateVersion) {
           setAvailableUpdate(u);
-          setUpdateError(null);
           setUpdateModalOpen(true);
         }
       });
@@ -184,6 +188,22 @@ export default function App() {
     await refreshState();
   };
 
+  const handleInstallUpdate = (update: Update) => {
+    setAvailableUpdate(update);
+    setUpdateModalOpen(true);
+    if (installer.phase === "idle") installer.request(update);
+  };
+
+  const handleSkipUpdate = async () => {
+    const skippedUpdateVersion = availableUpdate?.version;
+    setUpdateModalOpen(false);
+    try {
+      await handleSaveSettings({ ...state.settings, skippedUpdateVersion });
+    } catch {
+      // Closing still respects skip for this session
+    }
+  };
+
   const handleClearLogs = async () => {
     await api.clearLogs();
     await refreshState();
@@ -212,7 +232,7 @@ export default function App() {
           </div>
           <div>
             <p className="text-sm font-bold leading-tight tracking-tight">Easy2Backup</p>
-            <p className="text-[10px] text-slate-400">v0.1.6 · Rust Engine</p>
+            <p className="text-[10px] text-slate-400">v0.1.7 · Rust Engine</p>
           </div>
         </div>
 
@@ -243,6 +263,14 @@ export default function App() {
               {state.jobs.filter((j) => j.enabled).length} active job(s)
             </p>
           </div>
+          {!updateModalOpen && installer.phase !== "idle" && (
+            <button
+              onClick={() => setUpdateModalOpen(true)}
+              className="w-full inline-flex items-center justify-center gap-1.5 rounded-md border border-blue-200 dark:border-blue-900 bg-blue-50 dark:bg-blue-950/40 px-2 py-1.5 text-xs font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-950 cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5 shrink-0" /> Update waiting for backup
+            </button>
+          )}
           {state.settings.appLockEnabled && unlocked && (
             <button
               onClick={() => setUnlocked(false)}
@@ -304,6 +332,7 @@ export default function App() {
               jobs={state.jobs}
               onSave={handleSaveSettings}
               onLockUpdated={refreshState}
+              onInstallUpdate={handleInstallUpdate}
             />
           ))}
       </main>
@@ -355,75 +384,12 @@ export default function App() {
         </div>
       )}
       {updateModalOpen && availableUpdate && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-2xl space-y-4">
-            <div className="flex items-start gap-3">
-              <div className="rounded-lg bg-blue-50 dark:bg-blue-950/50 p-2 text-blue-600 dark:text-blue-400 shrink-0">
-                <Download className="h-5 w-5" />
-              </div>
-              <div className="min-w-0">
-                <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-                  Update Available (v{availableUpdate.version})
-                </h2>
-                <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                  A new version of Easy2Backup is available. Would you like to download and install it now, or skip this version?
-                </p>
-              </div>
-            </div>
-
-            {availableUpdate.body && (
-              <div className="max-h-36 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3 text-xs text-slate-600 dark:text-slate-300 whitespace-pre-wrap">
-                {availableUpdate.body}
-              </div>
-            )}
-
-            {updateError && (
-              <p className="rounded-lg bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs text-red-700 dark:text-red-300">
-                {updateError}
-              </p>
-            )}
-
-            <div className="flex justify-end gap-2.5 pt-2">
-              <button
-                disabled={installingUpdate}
-                onClick={async () => {
-                  const skippedVersion = availableUpdate.version;
-                  setUpdateModalOpen(false);
-                  setUpdateError(null);
-                  try {
-                    await handleSaveSettings({
-                      ...state.settings,
-                      skippedUpdateVersion: skippedVersion,
-                    });
-                  } catch {
-                    // Closing still respects skip for this session
-                  }
-                }}
-                className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
-              >
-                Skip
-              </button>
-              <button
-                disabled={installingUpdate}
-                onClick={async () => {
-                  setInstallingUpdate(true);
-                  setUpdateError(null);
-                  try {
-                    await availableUpdate.downloadAndInstall();
-                    await api.relaunchApp();
-                  } catch (e) {
-                    setUpdateError(`Failed to install update: ${String(e)}`);
-                    setInstallingUpdate(false);
-                  }
-                }}
-                className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50 cursor-pointer"
-              >
-                <Download className="h-4 w-4" />
-                {installingUpdate ? "Updating..." : "Update"}
-              </button>
-            </div>
-          </div>
-        </div>
+        <UpdateModal
+          update={availableUpdate}
+          installer={installer}
+          onSkip={handleSkipUpdate}
+          onHide={() => setUpdateModalOpen(false)}
+        />
       )}
     </div>
   );

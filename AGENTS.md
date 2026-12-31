@@ -5,11 +5,11 @@ This document gives any AI coding agent or contributor complete context on how *
 ## Quick Facts
 
 - **Repo**: `https://github.com/DiePieter/easy2backup` (branch `main`)
-- **Version**: `0.1.6`
+- **Version**: `0.1.7`
 - **Stack**: Rust + Tauri v2 backend (`src-tauri/`), React 19 + TypeScript + Vite + Tailwind CSS v4 frontend (`src/`)
 - **State file**: `%APPDATA%\Easy2Backup\state.json` (Windows) / OS config dir via `dirs::config_dir()`
 - **Package manager**: `npm` (not `pnpm`)
-- **Tests**: `29` Rust unit tests passing; frontend builds cleanly to `dist/` (~89 kB gzipped JS)
+- **Tests**: `32` Rust unit tests passing; frontend builds cleanly to `dist/` (~89 kB gzipped JS)
 
 ## Commands
 
@@ -82,6 +82,14 @@ npm run tauri build
    - The helper is a copy of the app's exe in `%ProgramFiles%\Easy2Backup Snapshot Helper`, run as the demand-start LocalSystem service `Easy2BackupSnapshot` (`--snapshot-service`). It only accepts `SNAPSHOT/1 <drive letter>` on a local named pipe; bump that version if the protocol changes. App updates do not update the installed helper.
    - A snapshot lives as long as its pipe connection. If none can be made, the job copies live files and adds a warning.
    - Live test (helper installed): `cargo test --manifest-path src-tauri/Cargo.toml -- --ignored live_snapshot`
+
+10. **Updates never cut off running work**
+   - `activity.rs` tracks backups, restores and email reports. Anything that must not be interrupted holds an `ActivityGuard`.
+   - Install updates only through `useUpdateInstaller` (it calls `begin_update` first); never call `downloadAndInstall` directly, because on Windows it exits the process.
+   - On startup, jobs still marked `Running` are logged as interrupted.
+
+11. **Only one open copy**
+   - `tauri-plugin-single-instance` must be the first plugin. Change saved state only from `setup` onwards (`prepare_state`), never before the builder runs, or a second launch could alter the state of the open copy.
 
 ## Current State & Known Cleanup / Future Work
 
