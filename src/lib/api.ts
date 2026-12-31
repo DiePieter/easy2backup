@@ -144,6 +144,10 @@ export function scheduleSummary(job: BackupJob): string {
   }
   const time = s.timeOfDay ?? "02:00";
   if (s.kind === "daily") return `Daily at ${time}`;
+  if (s.kind === "monthly") {
+    const day = s.dayOfMonth ?? 1;
+    return `Monthly on ${day === 31 ? "the last day" : `day ${day}`} at ${time}`;
+  }
   const labels = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
   const days = (s.daysOfWeek || []).map((d) => labels[d]).join(", ");
   return `${days || "Mon"} at ${time}`;

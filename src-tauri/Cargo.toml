@@ -1,6 +1,6 @@
 [package]
 name = "easy2backup"
-version = "0.1.7"
+version = "0.1.8"
 description = "Lightweight, fast backup scheduler desktop app"
 authors = ["Easy2Backup"]
 edition = "2021"

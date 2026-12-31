@@ -17,7 +17,7 @@ Repository: https://github.com/DiePieter/easy2backup
   - **Google Drive, OneDrive & Dropbox** — auto-detects local synced folders *or* connects directly via OAuth REST APIs (with inline setup guides, required scopes, clickable portal links, and streaming/resumable uploads)
 - **Files in use (Windows)**: optional per-job Windows snapshot (VSS) copies open files, such as Pastel databases, as they were at one moment. Needs a small helper service, installed once with administrator approval.
 - **Scheduling & Reliability**
-  - Manual, Interval, Daily, and Weekly schedules
+  - Manual, Interval, Daily, Weekly, and Monthly schedules (a chosen day or the last day of the month)
   - **Run-on-missed-schedule** catch-up after sleep/shutdown
   - Cancel in-progress backups cleanly
   - Empty/failed runs never pollute the Restore Wizard with `0 files · 0 B` snapshots

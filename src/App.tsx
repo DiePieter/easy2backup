@@ -229,7 +229,7 @@ export default function App() {
           <img src="/logo.svg" alt="" className="h-10 w-10 shrink-0" />
           <div>
             <p className="text-sm font-bold leading-tight tracking-tight">Easy2Backup</p>
-            <p className="text-[10px] text-slate-400">v0.1.7 · Rust Engine</p>
+            <p className="text-[10px] text-slate-400">v0.1.8 · Rust Engine</p>
           </div>
         </div>
 

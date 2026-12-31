@@ -17,7 +17,7 @@ export interface Destination {
 }
 
 export type BackupMode = "incremental" | "mirror" | "snapshot";
-export type ScheduleKind = "manual" | "interval" | "daily" | "weekly";
+export type ScheduleKind = "manual" | "interval" | "daily" | "weekly" | "monthly";
 export type RunStatus = "running" | "success" | "warning" | "failed";
 
 export interface Schedule {
@@ -25,6 +25,8 @@ export interface Schedule {
   intervalMinutes: number | null;
   timeOfDay: string | null;
   daysOfWeek: number[];
+  /** 1-31 for monthly. Shorter months use their last day, so 31 means the last day. */
+  dayOfMonth: number | null;
   runOnMissed: boolean;
 }
 

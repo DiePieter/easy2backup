@@ -42,6 +42,7 @@ pub enum ScheduleKind {
     Interval,
     Daily,
     Weekly,
+    Monthly,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -50,11 +51,14 @@ pub struct Schedule {
     pub kind: ScheduleKind,
     /// Interval in minutes when kind == Interval
     pub interval_minutes: Option<u64>,
-    /// HH:MM (24h local time) for Daily / Weekly
+    /// HH:MM (24h local time) for Daily / Weekly / Monthly
     pub time_of_day: Option<String>,
     /// Days of week (0 = Sun .. 6 = Sat) for Weekly
     #[serde(default)]
     pub days_of_week: Vec<u8>,
+    /// Day of the month (1-31) for Monthly. Shorter months use their last day.
+    #[serde(default)]
+    pub day_of_month: Option<u8>,
     pub run_on_missed: bool,
 }
 
@@ -65,6 +69,7 @@ impl Default for Schedule {
             interval_minutes: Some(60),
             time_of_day: Some("02:00".to_string()),
             days_of_week: vec![1, 2, 3, 4, 5],
+            day_of_month: None,
             run_on_missed: true,
         }
     }

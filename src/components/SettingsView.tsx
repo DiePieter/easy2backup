@@ -104,7 +104,7 @@ export function SettingsView({
         setPendingUpdate(update);
         setUpdateMessage(`Update available: v${update.version}`);
       } else {
-        setUpdateMessage("You are on the latest version (v0.1.7).");
+        setUpdateMessage("You are on the latest version (v0.1.8).");
       }
     } catch (e) {
       setUpdateMessage(`Update check failed: ${String(e)}`);
@@ -754,7 +754,7 @@ export function SettingsView({
             </h2>
           </div>
           <span className="rounded-full bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 text-xs font-medium text-slate-600 dark:text-slate-300">
-            v0.1.7
+            v0.1.8
           </span>
         </div>
 

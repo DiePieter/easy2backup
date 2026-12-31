@@ -1,8 +1,16 @@
 use crate::models::{BackupJob, Schedule, ScheduleKind};
-use chrono::{DateTime, Datelike, Duration, Local, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Duration, Local, Months, NaiveDate, NaiveTime, TimeZone, Utc};
 
 pub fn parse_time_of_day(raw: &str) -> Option<NaiveTime> {
     NaiveTime::parse_from_str(raw.trim(), "%H:%M").ok()
+}
+
+/// The given day `months_ahead` months after `from`'s month, or that month's last day
+/// if it is shorter.
+fn day_in_month(from: NaiveDate, months_ahead: u32, day: u8) -> Option<NaiveDate> {
+    let first = from.with_day(1)?.checked_add_months(Months::new(months_ahead))?;
+    let last = first.checked_add_months(Months::new(1))?.pred_opt()?;
+    first.with_day(u32::from(day).clamp(1, last.day()))
 }
 
 /// Computes the next scheduled UTC timestamp strictly after `after`.
@@ -70,6 +78,21 @@ pub fn compute_next_run(schedule: &Schedule, after: DateTime<Utc>) -> Option<Dat
             }
             None
         }
+        ScheduleKind::Monthly => {
+            let time = schedule
+                .time_of_day
+                .as_deref()
+                .and_then(parse_time_of_day)
+                .unwrap_or_else(|| NaiveTime::from_hms_opt(2, 0, 0).unwrap());
+            let day = schedule.day_of_month.unwrap_or(1);
+            let local_now = after.with_timezone(&Local);
+
+            (0..=2)
+                .filter_map(|ahead| day_in_month(local_now.date_naive(), ahead, day))
+                .filter_map(|date| Local.from_local_datetime(&date.and_time(time)).earliest())
+                .find(|dt| *dt > local_now)
+                .map(|dt| dt.with_timezone(&Utc))
+        }
     }
 }
 
@@ -105,9 +128,50 @@ mod tests {
             interval_minutes: Some(30),
             time_of_day: None,
             days_of_week: vec![],
+            day_of_month: None,
             run_on_missed: true,
         };
         let next = compute_next_run(&sched, now).unwrap();
         assert!((next - now).num_minutes() == 30);
+    }
+
+    #[test]
+    fn monthly_schedule_uses_the_chosen_day_or_the_last_day() {
+        let next = |day: Option<u8>, after: &str| {
+            let sched = Schedule {
+                kind: ScheduleKind::Monthly,
+                interval_minutes: None,
+                time_of_day: Some("18:30".into()),
+                days_of_week: vec![],
+                day_of_month: day,
+                run_on_missed: true,
+            };
+            let after = chrono::NaiveDateTime::parse_from_str(after, "%Y-%m-%d %H:%M").unwrap();
+            let after = Local.from_local_datetime(&after).unwrap().with_timezone(&Utc);
+            compute_next_run(&sched, after)
+                .unwrap()
+                .with_timezone(&Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        };
+        assert_eq!(next(Some(15), "2027-01-10 12:00"), "2027-01-15 18:30");
+        assert_eq!(next(Some(15), "2027-01-15 18:29"), "2027-01-15 18:30");
+        assert_eq!(next(Some(15), "2027-01-15 18:30"), "2027-02-15 18:30");
+        assert_eq!(next(Some(1), "2026-12-31 12:00"), "2027-01-01 18:30");
+        // Short months fall back to their last day, then return to the chosen day.
+        assert_eq!(next(Some(31), "2027-01-31 19:00"), "2027-02-28 18:30");
+        assert_eq!(next(Some(31), "2027-02-28 19:00"), "2027-03-31 18:30");
+        assert_eq!(next(Some(30), "2028-02-01 00:00"), "2028-02-29 18:30");
+        // Missing or invalid days still give a sensible date.
+        assert_eq!(next(None, "2027-01-10 12:00"), "2027-02-01 18:30");
+        assert_eq!(next(Some(0), "2027-01-10 12:00"), "2027-02-01 18:30");
+        assert_eq!(next(Some(99), "2027-04-10 12:00"), "2027-04-30 18:30");
+    }
+
+    #[test]
+    fn schedules_saved_before_monthly_existed_still_load() {
+        let old = r#"{"kind":"weekly","intervalMinutes":null,"timeOfDay":"16:00","daysOfWeek":[1],"runOnMissed":true}"#;
+        let sched: Schedule = serde_json::from_str(old).unwrap();
+        assert_eq!((sched.kind, sched.day_of_month), (ScheduleKind::Weekly, None));
     }
 }

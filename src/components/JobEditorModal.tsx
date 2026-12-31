@@ -34,6 +34,7 @@ export function JobEditorModal({ initialJob, destinations, onClose, onSave }: Pr
   const [daysOfWeek, setDaysOfWeek] = useState<number[]>(
     initialJob?.schedule.daysOfWeek?.length ? initialJob.schedule.daysOfWeek : [1, 3, 5]
   );
+  const [dayOfMonth, setDayOfMonth] = useState(initialJob?.schedule.dayOfMonth ?? 1);
   const [runOnMissed, setRunOnMissed] = useState(initialJob?.schedule.runOnMissed ?? true);
   const [keepLastN, setKeepLastN] = useState(initialJob?.retention.keepLastN ?? 10);
   const [keepDays, setKeepDays] = useState(initialJob?.retention.keepDays ?? 30);
@@ -55,6 +56,11 @@ export function JobEditorModal({ initialJob, destinations, onClose, onSave }: Pr
   const [manualSource, setManualSource] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+
+  const usesTimeOfDay =
+    scheduleKind === "daily" || scheduleKind === "weekly" || scheduleKind === "monthly";
+  // Retention by age can delete monthly backups much sooner than people expect
+  const monthlyBackupsKept = Math.min(Math.floor(keepDays / 31) + 1, keepLastN || Infinity);
 
   useEffect(() => {
     api.snapshotHelperInstalled().then(setHelperInstalled, () => setHelperInstalled(null));
@@ -120,8 +126,9 @@ export function JobEditorModal({ initialJob, destinations, onClose, onSave }: Pr
         schedule: {
           kind: scheduleKind,
           intervalMinutes: scheduleKind === "interval" ? Number(intervalMinutes) || 60 : null,
-          timeOfDay: scheduleKind === "daily" || scheduleKind === "weekly" ? timeOfDay : null,
+          timeOfDay: usesTimeOfDay ? timeOfDay : null,
           daysOfWeek: scheduleKind === "weekly" ? daysOfWeek : [],
+          dayOfMonth: scheduleKind === "monthly" ? dayOfMonth : null,
           runOnMissed,
         },
         retention: {
@@ -323,6 +330,7 @@ export function JobEditorModal({ initialJob, destinations, onClose, onSave }: Pr
                 >
                   <option value="daily">Daily</option>
                   <option value="weekly">Weekly</option>
+                  <option value="monthly">Monthly</option>
                   <option value="interval">Every X minutes</option>
                   <option value="manual">Manual only</option>
                 </select>
@@ -343,7 +351,7 @@ export function JobEditorModal({ initialJob, destinations, onClose, onSave }: Pr
                 </div>
               )}
 
-              {(scheduleKind === "daily" || scheduleKind === "weekly") && (
+              {usesTimeOfDay && (
                 <div>
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
                     Time (local 24h)
@@ -374,6 +382,42 @@ export function JobEditorModal({ initialJob, destinations, onClose, onSave }: Pr
                     {label}
                   </button>
                 ))}
+              </div>
+            )}
+
+            {scheduleKind === "monthly" && (
+              <div>
+                <label
+                  htmlFor="day-of-month"
+                  className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+                >
+                  Day of the month
+                </label>
+                <select
+                  id="day-of-month"
+                  value={dayOfMonth}
+                  onChange={(e) => setDayOfMonth(Number(e.target.value))}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-sm"
+                >
+                  {Array.from({ length: 30 }, (_, i) => i + 1).map((d) => (
+                    <option key={d} value={d}>
+                      {d}
+                    </option>
+                  ))}
+                  <option value={31}>Last day of the month</option>
+                </select>
+                {(dayOfMonth === 29 || dayOfMonth === 30) && (
+                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                    In shorter months it runs on the last day.
+                  </p>
+                )}
+                {mode === "snapshot" && keepDays > 0 && monthlyBackupsKept < 3 && (
+                  <p className="mt-2 rounded-lg border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+                    With the retention settings above, only about {monthlyBackupsKept} monthly{" "}
+                    {monthlyBackupsKept === 1 ? "backup is" : "backups are"} kept. To keep about a
+                    year, set "Keep Last N Snapshots" to 12 and "Keep for X Days" to 366.
+                  </p>
+                )}
               </div>
             )}
 
