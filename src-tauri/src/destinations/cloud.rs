@@ -1,10 +1,10 @@
-use super::StorageBackend;
+use super::http_util::{http_error, net_error, send_with_retry, RETRY_DELAYS};
+use super::{onedrive_session, StorageBackend};
 use crate::models::{CloudDetectionResult, ConnectionTestResult, DestinationType};
 use async_trait::async_trait;
 use reqwest::blocking::{Body, Client};
 use serde_json::{json, Value};
 use std::fs::{self, File};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -31,14 +31,19 @@ impl CloudBackend {
 
     fn http_client() -> Result<Client, String> {
         Client::builder()
+            .connect_timeout(Duration::from_secs(30))
             .timeout(Duration::from_secs(60))
             .build()
-            .map_err(|e| format!("Failed to initialize HTTP client: {e}"))
+            .map_err(|e| format!("Failed to initialize HTTP client: {}", net_error(e)))
     }
 
     /// Resolves a usable bearer token either directly from `access_token`
     /// or by exchanging `refresh_token` with the provider's OAuth token endpoint.
     fn resolve_access_token(&self) -> Result<String, String> {
+        self.resolve_access_token_with(&RETRY_DELAYS)
+    }
+
+    fn resolve_access_token_with(&self, delays: &[Duration]) -> Result<String, String> {
         if !self.refresh_token.trim().is_empty() && !self.client_id.trim().is_empty() {
             let client = Self::http_client()?;
             let token_url = match self.kind {
@@ -59,16 +64,13 @@ impl CloudBackend {
                 form.push(("client_secret", self.client_secret.trim()));
             }
 
-            let resp = client
-                .post(token_url)
-                .form(&form)
-                .send()
+            let resp = send_with_retry(delays, || Ok(client.post(token_url).form(&form)))
                 .map_err(|e| format!("OAuth token refresh request failed: {e}"))?;
 
             let status = resp.status();
             let raw = resp
                 .text()
-                .map_err(|e| format!("Failed reading OAuth token response: {e}"))?;
+                .map_err(|e| format!("Failed reading OAuth token response: {}", net_error(e)))?;
             let body: Value = serde_json::from_str(&raw)
                 .map_err(|e| format!("Failed parsing OAuth token response: {e}"))?;
 
@@ -121,7 +123,7 @@ impl CloudBackend {
             .header("Content-Type", "application/octet-stream")
             .body(data.to_vec())
             .send()
-            .map_err(|e| format!("Dropbox upload failed: {e}"))?;
+            .map_err(|e| format!("Dropbox upload failed: {}", net_error(e)))?;
 
         if resp.status().is_success() {
             Ok(())
@@ -143,12 +145,12 @@ impl CloudBackend {
             .bearer_auth(token)
             .header("Dropbox-API-Arg", api_arg)
             .send()
-            .map_err(|e| format!("Dropbox download failed: {e}"))?;
+            .map_err(|e| format!("Dropbox download failed: {}", net_error(e)))?;
 
         if resp.status().is_success() {
             resp.bytes()
                 .map(|b| b.to_vec())
-                .map_err(|e| format!("Failed reading Dropbox file body: {e}"))
+                .map_err(|e| format!("Failed reading Dropbox file body: {}", net_error(e)))
         } else {
             Err(format!(
                 "Dropbox download failed (HTTP {})",
@@ -166,7 +168,7 @@ impl CloudBackend {
             .header("Content-Type", "application/json")
             .body(payload)
             .send()
-            .map_err(|e| format!("Dropbox delete failed: {e}"))?;
+            .map_err(|e| format!("Dropbox delete failed: {}", net_error(e)))?;
 
         if resp.status().is_success() || resp.status().as_u16() == 409 {
             Ok(())
@@ -181,23 +183,81 @@ impl CloudBackend {
         let encoded = self.normalized_key(key);
         let url = format!("https://graph.microsoft.com/v1.0/me/drive/root:/{encoded}:/content");
 
-        let resp = client
-            .put(&url)
-            .bearer_auth(token)
-            .header("Content-Type", "application/octet-stream")
-            .body(data.to_vec())
-            .send()
-            .map_err(|e| format!("OneDrive upload failed: {e}"))?;
+        let resp = send_with_retry(&RETRY_DELAYS, || {
+            Ok(client
+                .put(&url)
+                .timeout(onedrive_session::CHUNK_TIMEOUT)
+                .bearer_auth(token)
+                .header("Content-Type", "application/octet-stream")
+                .body(data.to_vec()))
+        })
+        .map_err(|e| format!("OneDrive upload failed: {e}"))?;
 
         if resp.status().is_success() {
             Ok(())
         } else {
-            Err(format!(
-                "OneDrive upload failed (HTTP {}): {}",
-                resp.status(),
-                resp.text().unwrap_or_default()
-            ))
+            Err(format!("OneDrive upload failed: {}", http_error(resp)))
         }
+    }
+
+    /// Uploads a large file through a resumable session, opening a new session
+    /// if OneDrive discards the current one.
+    fn onedrive_put_large(
+        &self,
+        mut token: String,
+        key: &str,
+        local_path: &Path,
+        file_len: u64,
+    ) -> Result<(), String> {
+        const MAX_SESSIONS: usize = 3;
+        let client = Self::http_client()?;
+        let encoded = self.normalized_key(key);
+        let session_url = format!(
+            "https://graph.microsoft.com/v1.0/me/drive/root:/{encoded}:/createUploadSession"
+        );
+
+        let mut last_error = String::new();
+        for session in 0..MAX_SESSIONS {
+            if session > 0 {
+                // A long upload can outlive the first access token.
+                token = self.resolve_access_token()?;
+            }
+            let resp = send_with_retry(&RETRY_DELAYS, || {
+                Ok(client
+                    .post(&session_url)
+                    .bearer_auth(&token)
+                    .header("Content-Type", "application/json")
+                    .body(r#"{"item":{"@microsoft.graph.conflictBehavior":"replace"}}"#))
+            })
+            .map_err(|e| format!("OneDrive upload session failed: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("OneDrive upload session failed: {}", http_error(resp)));
+            }
+            let raw = resp
+                .text()
+                .map_err(|e| format!("Failed reading OneDrive session response: {}", net_error(e)))?;
+            let body: Value = serde_json::from_str(&raw)
+                .map_err(|e| format!("Invalid OneDrive session JSON: {e}"))?;
+            let upload_url = body
+                .get("uploadUrl")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "OneDrive session missing uploadUrl".to_string())?;
+
+            match onedrive_session::upload_file(
+                &client,
+                upload_url,
+                local_path,
+                file_len,
+                &RETRY_DELAYS,
+            ) {
+                Ok(()) => return Ok(()),
+                Err(e) if e.restart => last_error = e.message,
+                Err(e) => return Err(format!("OneDrive upload failed: {}", e.message)),
+            }
+        }
+        Err(format!(
+            "OneDrive upload failed: the upload session was lost {MAX_SESSIONS} times: {last_error}"
+        ))
     }
 
     fn onedrive_get(&self, token: &str, key: &str) -> Result<Vec<u8>, String> {
@@ -209,12 +269,12 @@ impl CloudBackend {
             .get(&url)
             .bearer_auth(token)
             .send()
-            .map_err(|e| format!("OneDrive download failed: {e}"))?;
+            .map_err(|e| format!("OneDrive download failed: {}", net_error(e)))?;
 
         if resp.status().is_success() {
             resp.bytes()
                 .map(|b| b.to_vec())
-                .map_err(|e| format!("Failed reading OneDrive body: {e}"))
+                .map_err(|e| format!("Failed reading OneDrive body: {}", net_error(e)))
         } else {
             Err(format!("OneDrive download failed (HTTP {})", resp.status()))
         }
@@ -229,7 +289,7 @@ impl CloudBackend {
             .delete(&url)
             .bearer_auth(token)
             .send()
-            .map_err(|e| format!("OneDrive delete failed: {e}"))?;
+            .map_err(|e| format!("OneDrive delete failed: {}", net_error(e)))?;
 
         if resp.status().is_success() || resp.status().as_u16() == 404 {
             Ok(())
@@ -250,7 +310,7 @@ impl CloudBackend {
             .bearer_auth(token)
             .query(&[("q", q.as_str()), ("fields", "files(id,name)"), ("pageSize", "1")])
             .send()
-            .map_err(|e| format!("Google Drive search failed: {e}"))?;
+            .map_err(|e| format!("Google Drive search failed: {}", net_error(e)))?;
 
         if !resp.status().is_success() {
             return Err(format!("Google Drive search failed (HTTP {})", resp.status()));
@@ -258,7 +318,7 @@ impl CloudBackend {
 
         let raw = resp
             .text()
-            .map_err(|e| format!("Failed reading Google Drive search response: {e}"))?;
+            .map_err(|e| format!("Failed reading Google Drive search response: {}", net_error(e)))?;
         let body: Value = serde_json::from_str(&raw)
             .map_err(|e| format!("Failed parsing Google Drive search response: {e}"))?;
 
@@ -287,7 +347,7 @@ impl CloudBackend {
                 .header("Content-Type", "application/octet-stream")
                 .body(data.to_vec())
                 .send()
-                .map_err(|e| format!("Google Drive update failed: {e}"))?;
+                .map_err(|e| format!("Google Drive update failed: {}", net_error(e)))?;
 
             return if resp.status().is_success() {
                 Ok(())
@@ -325,7 +385,7 @@ impl CloudBackend {
             )
             .body(body)
             .send()
-            .map_err(|e| format!("Google Drive upload failed: {e}"))?;
+            .map_err(|e| format!("Google Drive upload failed: {}", net_error(e)))?;
 
         if resp.status().is_success() {
             Ok(())
@@ -350,12 +410,12 @@ impl CloudBackend {
             .get(&url)
             .bearer_auth(token)
             .send()
-            .map_err(|e| format!("Google Drive download failed: {e}"))?;
+            .map_err(|e| format!("Google Drive download failed: {}", net_error(e)))?;
 
         if resp.status().is_success() {
             resp.bytes()
                 .map(|b| b.to_vec())
-                .map_err(|e| format!("Failed reading Google Drive body: {e}"))
+                .map_err(|e| format!("Failed reading Google Drive body: {}", net_error(e)))
         } else {
             Err(format!(
                 "Google Drive download failed (HTTP {})",
@@ -373,7 +433,7 @@ impl CloudBackend {
                 .delete(&url)
                 .bearer_auth(token)
                 .send()
-                .map_err(|e| format!("Google Drive delete failed: {e}"))?;
+                .map_err(|e| format!("Google Drive delete failed: {}", net_error(e)))?;
             if !resp.status().is_success() && resp.status().as_u16() != 404 {
                 return Err(format!("Google Drive delete failed (HTTP {})", resp.status()));
             }
@@ -402,7 +462,7 @@ impl StorageBackend for CloudBackend {
         if self.use_oauth {
             let clone = self.clone();
             let res = tokio::task::spawn_blocking(move || {
-                let token = match clone.resolve_access_token() {
+                let token = match clone.resolve_access_token_with(&[]) {
                     Ok(t) => t,
                     Err(e) => {
                         return ConnectionTestResult {
@@ -469,7 +529,7 @@ impl StorageBackend for CloudBackend {
                     },
                     Err(e) => ConnectionTestResult {
                         ok: false,
-                        message: format!("{label} connection failed: {e}"),
+                        message: format!("{label} connection failed: {}", net_error(e)),
                         detected_path: None,
                     },
                 }
@@ -533,79 +593,30 @@ impl StorageBackend for CloudBackend {
         let token = self.resolve_access_token()?;
         let file_len = fs::metadata(local_path).map_err(|e| e.to_string())?.len();
         const SMALL_LIMIT: u64 = 4 * 1024 * 1024;
-        const CHUNK_SIZE: usize = 8 * 1024 * 1024;
 
         match self.kind {
             DestinationType::OneDrive if file_len > SMALL_LIMIT => {
-                // OneDrive upload session in 8 MB chunks
-                let client = Self::http_client()?;
-                let encoded = self.normalized_key(key);
-                let session_url = format!(
-                    "https://graph.microsoft.com/v1.0/me/drive/root:/{encoded}:/createUploadSession"
-                );
-                let s_resp = client
-                    .post(&session_url)
-                    .bearer_auth(&token)
-                    .header("Content-Type", "application/json")
-                    .body(r#"{"item":{"@microsoft.graph.conflictBehavior":"replace"}}"#)
-                    .send()
-                    .map_err(|e| format!("OneDrive upload session failed: {e}"))?;
-                if !s_resp.status().is_success() {
-                    return Err(format!("OneDrive session failed (HTTP {})", s_resp.status()));
-                }
-                let s_json: Value = serde_json::from_str(&s_resp.text().unwrap_or_default())
-                    .map_err(|e| format!("Invalid OneDrive session JSON: {e}"))?;
-                let upload_url = s_json
-                    .get("uploadUrl")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| "OneDrive session missing uploadUrl".to_string())?;
-
-                let mut file = File::open(local_path).map_err(|e| e.to_string())?;
-                let mut buf = vec![0u8; CHUNK_SIZE];
-                let mut offset = 0u64;
-                while offset < file_len {
-                    let mut filled = 0;
-                    while filled < CHUNK_SIZE {
-                        let n = file.read(&mut buf[filled..]).map_err(|e| e.to_string())?;
-                        if n == 0 {
-                            break;
-                        }
-                        filled += n;
-                    }
-                    if filled == 0 {
-                        break;
-                    }
-                    let end = offset + filled as u64 - 1;
-                    let range = format!("bytes {offset}-{end}/{file_len}");
-                    let resp = client
-                        .put(upload_url)
-                        .header("Content-Range", range)
-                        .body(buf[..filled].to_vec())
-                        .send()
-                        .map_err(|e| format!("OneDrive chunk upload failed: {e}"))?;
-                    if !resp.status().is_success() && resp.status().as_u16() != 202 {
-                        return Err(format!("OneDrive chunk failed (HTTP {})", resp.status()));
-                    }
-                    offset += filled as u64;
-                }
+                self.onedrive_put_large(token, key, local_path, file_len)?;
                 Ok(file_len)
             }
             DestinationType::OneDrive => {
                 let client = Self::http_client()?;
                 let encoded = self.normalized_key(key);
                 let url = format!("https://graph.microsoft.com/v1.0/me/drive/root:/{encoded}:/content");
-                let file = File::open(local_path).map_err(|e| e.to_string())?;
-                let resp = client
-                    .put(&url)
-                    .bearer_auth(&token)
-                    .header("Content-Type", "application/octet-stream")
-                    .body(Body::sized(file, file_len))
-                    .send()
-                    .map_err(|e| format!("OneDrive stream upload failed: {e}"))?;
+                let resp = send_with_retry(&RETRY_DELAYS, || {
+                    let file = File::open(local_path).map_err(|e| e.to_string())?;
+                    Ok(client
+                        .put(&url)
+                        .timeout(onedrive_session::CHUNK_TIMEOUT)
+                        .bearer_auth(&token)
+                        .header("Content-Type", "application/octet-stream")
+                        .body(Body::sized(file, file_len)))
+                })
+                .map_err(|e| format!("OneDrive upload failed: {e}"))?;
                 if resp.status().is_success() {
                     Ok(file_len)
                 } else {
-                    Err(format!("OneDrive upload failed (HTTP {})", resp.status()))
+                    Err(format!("OneDrive upload failed: {}", http_error(resp)))
                 }
             }
             DestinationType::Dropbox => {
@@ -625,7 +636,7 @@ impl StorageBackend for CloudBackend {
                     .header("Content-Type", "application/octet-stream")
                     .body(Body::sized(file, file_len))
                     .send()
-                    .map_err(|e| format!("Dropbox stream upload failed: {e}"))?;
+                    .map_err(|e| format!("Dropbox stream upload failed: {}", net_error(e)))?;
                 if resp.status().is_success() {
                     Ok(file_len)
                 } else {
@@ -647,7 +658,7 @@ impl StorageBackend for CloudBackend {
                         .header("Content-Type", "application/octet-stream")
                         .body(Body::sized(file, file_len))
                         .send()
-                        .map_err(|e| format!("Google Drive stream update failed: {e}"))?;
+                        .map_err(|e| format!("Google Drive stream update failed: {}", net_error(e)))?;
                     return if resp.status().is_success() {
                         Ok(file_len)
                     } else {
@@ -662,7 +673,7 @@ impl StorageBackend for CloudBackend {
                     .header("X-Upload-Content-Length", file_len.to_string())
                     .body(json!({ "name": full_key, "mimeType": "application/octet-stream" }).to_string())
                     .send()
-                    .map_err(|e| format!("Google Drive resumable init failed: {e}"))?;
+                    .map_err(|e| format!("Google Drive resumable init failed: {}", net_error(e)))?;
                 if !init_resp.status().is_success() {
                     return Err(format!("Google Drive resumable init failed (HTTP {})", init_resp.status()));
                 }
@@ -679,7 +690,7 @@ impl StorageBackend for CloudBackend {
                     .header("Content-Type", "application/octet-stream")
                     .body(Body::sized(file, file_len))
                     .send()
-                    .map_err(|e| format!("Google Drive resumable upload failed: {e}"))?;
+                    .map_err(|e| format!("Google Drive resumable upload failed: {}", net_error(e)))?;
                 if resp.status().is_success() {
                     Ok(file_len)
                 } else {

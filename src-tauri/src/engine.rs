@@ -1,5 +1,5 @@
 use crate::crypto;
-use crate::destinations::build_backend;
+use crate::destinations::{build_backend, http_util::redact_urls};
 use crate::hasher::sha256_file;
 use crate::models::{
     BackupJob, BackupMode, BackupProgressEvent, Destination, RestoreRequest,
@@ -500,7 +500,12 @@ where
                 });
             }
             Err(e) => {
-                warnings.push(format!("Failed to back up {}: {e}", sf.relative_path));
+                // Links can carry temporary access tokens, and warnings end up in logs and emails.
+                warnings.push(format!(
+                    "Failed to back up {}: {}",
+                    sf.relative_path,
+                    redact_urls(&e)
+                ));
             }
         }
     }

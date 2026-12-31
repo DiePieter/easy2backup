@@ -1,5 +1,7 @@
 pub mod cloud;
+pub mod http_util;
 pub mod local;
+pub mod onedrive_session;
 pub mod s3;
 pub mod sftp;
 

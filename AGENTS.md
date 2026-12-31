@@ -5,11 +5,11 @@ This document gives any AI coding agent or contributor complete context on how *
 ## Quick Facts
 
 - **Repo**: `https://github.com/DiePieter/easy2backup` (branch `main`)
-- **Version**: `0.1.0`
+- **Version**: `0.1.4`
 - **Stack**: Rust + Tauri v2 backend (`src-tauri/`), React 19 + TypeScript + Vite + Tailwind CSS v4 frontend (`src/`)
 - **State file**: `%APPDATA%\Easy2Backup\state.json` (Windows) / OS config dir via `dirs::config_dir()`
 - **Package manager**: `npm` (not `pnpm`)
-- **Tests**: `11` Rust unit tests passing; frontend builds cleanly to `dist/` (~89 kB gzipped JS)
+- **Tests**: `22` Rust unit tests passing; frontend builds cleanly to `dist/` (~89 kB gzipped JS)
 
 ## Commands
 
@@ -46,11 +46,13 @@ npm run tauri build
 3. **Streaming uploads for remote backends**
    - `StorageBackend::put_file_sync(&self, key: &str, local_path: &Path) -> Result<u64, String>` streams files from disk instead of buffering in RAM:
      - **S3**: `Body::sized` ≤ 16 MB; 8 MB multipart upload > 16 MB.
-     - **OneDrive**: `Body::sized` ≤ 4 MB; 8 MB upload session chunks > 4 MB.
+     - **OneDrive**: `Body::sized` ≤ 4 MB; resumable upload session > 4 MB (`onedrive_session.rs`): 5 MiB chunks (Graph requires multiples of 320 KiB), 5 min per chunk, retries that resume from `nextExpectedRanges`.
      - **Google Drive**: multipart ≤ 4 MB; resumable upload (`uploadType=resumable`) > 4 MB.
      - **Dropbox**: `Body::sized` directly to `/2/files/upload`.
      - **SFTP**: `std::io::copy` into `ssh` stdin.
    - Encrypted remote uploads write ciphertext to a temporary file in `std::env::temp_dir()`, call `put_file_sync`, and immediately delete the temp file.
+
+   - Upload-session URLs contain temporary access tokens. Format `reqwest` errors with `http_util::net_error` (never `{e}`) so URLs stay out of logs, emails and the UI.
 
 4. **Remote snapshot URI schemes**
    - `engine.rs::parse_remote_uri` recognizes `s3://`, `sftp://`, `gdrive://`, `onedrive://`, and `dropbox://`.
